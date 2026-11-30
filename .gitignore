@@ -1,0 +1,39 @@
+# macOS junk
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Personal media & screen recordings (never commit)
+*.MOV
+*.mov
+*.mp4
+*.m4v
+*.avi
+*.mkv
+*.webm
+
+# Build caches, downloaded tools & packaged outputs
+.build-tools/
+.verify-shots/
+MarsApp/.build/
+MarsApp/.swiftpm/
+backend/build/
+dist/
+
+# Generated binaries & upstream MARS checkout (auto-fetched/rebuilt by scripts/build_app.sh)
+/MARS/
+MarsApp/Resources/mars-backend.jar
+MarsApp/Resources/AppIcon.icns
+MarsApp/Resources/AppIcon.icon/
+assets/icon/AppIcon.iconset/
+
+# Secrets & credentials (never commit)
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.mobileprovision
+*.secret
+*.secret.*
