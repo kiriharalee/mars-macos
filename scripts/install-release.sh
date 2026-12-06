@@ -50,15 +50,17 @@ DMG_URL="${BASE_URL}/${DMG_NAME}"
 SUMS_URL="${BASE_URL}/${SUMS_NAME}"
 
 # 3. Prepare temporary workspace with guaranteed cleanup
-TMP_DIR="$(mktemp -d /tmp/mars-install.XXXXXX)"
+TMP_DIR="$(cd "$(mktemp -d /tmp/mars-install.XXXXXX)" && pwd -P)"
 MOUNT_DIR="${TMP_DIR}/mnt"
 DMG_PATH="${TMP_DIR}/${DMG_NAME}"
 SUMS_PATH="${TMP_DIR}/${SUMS_NAME}"
+MOUNTED=0
 mkdir -p "$MOUNT_DIR"
 
 cleanup() {
-    if mount | grep -Fq "on ${MOUNT_DIR} "; then
+    if [ "$MOUNTED" -eq 1 ]; then
         hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || hdiutil detach "$MOUNT_DIR" -force -quiet 2>/dev/null || true
+        MOUNTED=0
     fi
     rm -rf "$TMP_DIR"
 }
@@ -84,6 +86,7 @@ fi
 # 5. Mount DMG quietly
 info "Extracting MARS.app..."
 hdiutil attach "$DMG_PATH" -nobrowse -readonly -noverify -quiet -mountpoint "$MOUNT_DIR"
+MOUNTED=1
 
 if [ ! -d "${MOUNT_DIR}/MARS.app" ]; then
     error "MARS.app was not found inside ${DMG_NAME}."
@@ -105,6 +108,9 @@ fi
 info "Installing to ${DEST}..."
 rm -rf "$DEST"
 ditto "${MOUNT_DIR}/MARS.app" "$DEST"
+
+hdiutil detach "$MOUNT_DIR" -quiet 2>/dev/null || hdiutil detach "$MOUNT_DIR" -force -quiet 2>/dev/null || true
+MOUNTED=0
 
 # Remove any quarantine attribute and register file associations (.asm, .s, .mips)
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
