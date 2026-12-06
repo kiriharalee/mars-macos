@@ -33,7 +33,10 @@ cp -R "$ROOT_DIR/MarsApp/Resources/runtime" "$CONTENTS/Resources/runtime"
 cp "$ROOT_DIR/MarsApp/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp -R "$ROOT_DIR/MarsApp/Resources/AppIcon.icon" "$CONTENTS/Resources/AppIcon.icon"
 
-cat > "$CONTENTS/Info.plist" <<'PLIST'
+MARS_SHORT_VERSION="${MARS_SHORT_VERSION:-4.5}"
+MARS_BUNDLE_VERSION="${MARS_BUNDLE_VERSION:-4.5.1}"
+
+cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -45,9 +48,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundleIdentifier</key>
     <string>edu.mars.mips.macos</string>
     <key>CFBundleVersion</key>
-    <string>4.5.1</string>
+    <string>${MARS_BUNDLE_VERSION}</string>
     <key>CFBundleShortVersionString</key>
-    <string>4.5</string>
+    <string>${MARS_SHORT_VERSION}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>

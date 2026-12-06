@@ -10,6 +10,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/kiriharalee/mars-macos/releases/latest"><img src="https://img.shields.io/github/v/release/kiriharalee/mars-macos?style=flat-square&label=Release&color=FF5A36" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-000000?style=flat-square&logo=apple" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-0071E3?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/Zero%20Dependencies-Bundled%20JRE-5E5CE6?style=flat-square" alt="Zero Dependencies">
@@ -18,12 +19,54 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg"><img src="https://img.shields.io/badge/Download-MARS--macOS.dmg-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download MARS-macOS.dmg"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#lightweight-by-design">Lightweight by Design</a> ·
-  <a href="#quick-start">Quick Start</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#license">License</a>
 </p>
+
+---
+
+## Install
+
+**Requirements:** Apple Silicon Mac (`arm64`) · macOS 26+ · **No Java installation required** (OpenJDK 21 runtime is bundled)
+
+### Option 1: One-Line Install (Recommended — Fastest, No Gatekeeper Prompts)
+
+Open **Terminal** and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kiriharalee/mars-macos/main/scripts/install-release.sh | bash
+```
+
+This downloads the latest `MARS-macOS.dmg` from [GitHub Releases](https://github.com/kiriharalee/mars-macos/releases/latest), verifies its SHA-256 checksum, installs `MARS.app` into `/Applications`, clears macOS quarantine flags, and registers `.asm`, `.s`, and `.mips` file associations.
+
+### Option 2: Direct DMG Download
+
+1. Download **[`MARS-macOS.dmg`](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg)** (or browse all versions on the **[Releases page](https://github.com/kiriharalee/mars-macos/releases)**).
+2. Open the `.dmg` and drag **MARS.app** into **Applications**.
+3. **First launch:** Because MARS for macOS is open-source and ad-hoc signed (not notarized with a paid Apple Developer account), macOS may warn when opening a browser-downloaded copy. If prompted, run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/MARS.app
+   ```
+   or open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### Option 3: Build from Source
+
+Requires Xcode Command Line Tools (Swift 6) — Temurin 21 is downloaded and bundled automatically:
+
+```bash
+git clone https://github.com/kiriharalee/mars-macos.git
+cd mars-macos
+./scripts/install.sh
+```
+
+Want to build a `.dmg` installer, inspect the bundled runtime, or run the test suite? See the **[Install & Build Guide](docs/INSTALL.md)**.
 
 ---
 
@@ -45,29 +88,12 @@ Despite bundling its own Apple Silicon Java 21 runtime for true zero-dependency 
 
 | Metric | Measured Footprint | How it stays this light |
 | --- | --- | --- |
-| **Installer DMG** | **38 MB** | Single compressed drag-to-Applications image with everything included |
-| **Installed `MARS.app`** | **56 MB total** | **4.2 MB** native `arm64` Swift binary + **2.1 MB** MARS 4.5 backend + **49 MB** custom runtime |
+| **Installer DMG** | **~40 MB** | Single compressed drag-to-Applications image with everything included |
+| **Installed `MARS.app`** | **~58 MB total** | Native `arm64` Swift binary + **2.2 MB** MARS 4.5 backend + **49 MB** custom runtime |
 | **Bundled OpenJDK 21** | **49 MB** (~85% smaller than a full JDK) | Custom `jlink` image containing only the 6 required modules (`java.base`, `java.datatransfer`, `java.desktop`, `java.logging`, `java.prefs`, `java.xml`) with debug info, headers, and man pages stripped |
 | **Idle CPU** | **0.0%** (UI + Engine) | GPU-composited Core Animation caret pulse, on-demand ProMotion `CADisplayLink` that stops immediately when typing settles, and zero background polling timers |
 | **Idle Memory (RSS)** | **~47 MB combined** | ~37 MB native macOS UI + ~10 MB MARS 4.5 Java engine at rest |
 | **Swift Dependencies** | **0 external packages** | Pure SwiftUI, AppKit, and QuartzCore—fast builds, tiny binary, instant launch |
-
----
-
-## Quick Start
-
-**To run `MARS.app`:** Apple Silicon Mac · macOS 26+ · **No Java installation required** (OpenJDK 21 runtime is bundled)  
-**To build from source:** Xcode Command Line Tools (Swift 6) — Temurin 21 is downloaded and bundled automatically.
-
-```bash
-git clone https://github.com/kiriharalee/mars-macos.git
-cd mars-macos
-./scripts/install.sh
-```
-
-This builds a self-contained `MARS.app` (with bundled OpenJDK 21 runtime) and installs it to `/Applications/MARS.app`.
-
-Want to build a `.dmg` installer, inspect the bundled runtime, or run the test suite? See the **[Install & Build Guide](docs/INSTALL.md)**.
 
 ---
 

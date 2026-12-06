@@ -26,9 +26,36 @@ End users do **not** need Java installed on their Mac to run `MARS.app`.
 
 ---
 
-## Quick Install
+## Quick Install (Prebuilt Release — Recommended)
 
-Clone the repository and run the one-command installer:
+### Option 1: One-Line Terminal Install (No Gatekeeper Prompts)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kiriharalee/mars-macos/main/scripts/install-release.sh | bash
+```
+
+This downloads the latest `MARS-macOS.dmg` from [GitHub Releases](https://github.com/kiriharalee/mars-macos/releases/latest), verifies its SHA-256 checksum, installs `MARS.app` to `/Applications/MARS.app` (falling back to `~/Applications/MARS.app` if `/Applications` is not writable), strips macOS quarantine attributes, and registers `.asm`, `.s`, and `.mips` file associations.
+
+Optional environment variables:
+- `MARS_VERSION=v4.5.1` — Install a specific release tag instead of `latest`
+- `MARS_INSTALL_DIR=~/Applications` — Override the destination directory
+- `MARS_OPEN=1` — Launch MARS automatically after installation
+
+### Option 2: Direct `.dmg` Download
+
+1. Download **[`MARS-macOS.dmg`](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg)** from the [Releases page](https://github.com/kiriharalee/mars-macos/releases/latest).
+2. Open the disk image and drag **MARS.app** into **Applications**.
+3. If macOS blocks the first launch because the build is ad-hoc signed, run:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/MARS.app
+   ```
+   or open **System Settings → Privacy & Security** and click **Open Anyway**.
+
+---
+
+## Build & Install from Source
+
+Clone the repository and run the source build installer:
 
 ```bash
 git clone https://github.com/kiriharalee/mars-macos.git
@@ -71,6 +98,16 @@ Builds `MARS.app` if needed and packages a drag-to-Applications disk image with 
 ```text
 dist/MARS-macOS.dmg
 ```
+
+### Publish a New GitHub Release
+
+Maintainers with the [GitHub CLI (`gh`)](https://cli.github.com/) authenticated can build, verify, package, checksum, and publish a release in one command:
+
+```bash
+./scripts/release.sh v4.5.1
+```
+
+Pass `--dry-run` to build and verify `dist/MARS-macOS.dmg` + `dist/SHA256SUMS.txt` without publishing, or `--draft` to publish as a draft release.
 
 ---
 
