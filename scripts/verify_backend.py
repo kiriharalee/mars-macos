@@ -1,15 +1,35 @@
 #!/usr/bin/env python3
 """Comprehensive end-to-end test suite for mars-backend.jar (MarsBridge + MARS 4.5)."""
-import json, os, subprocess, sys, tempfile
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
 
-JAR = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+DEFAULT_JAR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "MarsApp/Resources/mars-backend.jar"
 )
 
+parser = argparse.ArgumentParser(description="End-to-end test suite for mars-backend.jar")
+parser.add_argument("jar", nargs="?", default=DEFAULT_JAR, help="Path to mars-backend.jar")
+parser.add_argument(
+    "--java",
+    dest="java_bin",
+    default=os.environ.get("MARS_JAVA_BIN") or "java",
+    help="Path to java executable (defaults to $MARS_JAVA_BIN or 'java')"
+)
+args = parser.parse_args()
+JAR = args.jar
+JAVA_BIN = args.java_bin
+
+env = os.environ.copy()
+if os.path.isabs(JAVA_BIN):
+    maybe_runtime_root = os.path.dirname(os.path.dirname(os.path.abspath(JAVA_BIN)))
+    if os.path.isdir(os.path.join(maybe_runtime_root, "lib")):
+        env["JAVA_HOME"] = maybe_runtime_root
+
+print(f"Testing MARS backend with java={JAVA_BIN} jar={JAR}")
+
 proc = subprocess.Popen(
-    ["java", "-Dapple.awt.UIElement=true", "-jar", JAR],
-    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    [JAVA_BIN, "-Dfile.encoding=UTF-8", "-Dapple.awt.UIElement=true", "-jar", JAR],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
 )
 req_counter = 0
 
@@ -54,13 +74,14 @@ try:
     assert len(init_res["classicTools"]) >= 10
     print("[PASS] Init metadata complete")
 
-    # 2. Syntax error diagnostic with exact line number
+    # 2. Syntax error diagnostic with exact line number + failed assemble state
     bad_path = write_asm(".text\nmain:\n    invalid_opcode $t0, $t1\n")
     bad_res, _ = call("assemble", {"filePath": bad_path})
     assert bad_res["success"] is False
+    assert bad_res["state"]["assembled"] is False, f"Expected state.assembled==False: {bad_res['state']}"
     assert any(e["line"] == 3 for e in bad_res["errors"]), f"Expected line 3 error: {bad_res}"
     os.unlink(bad_path)
-    print("[PASS] Assembler error reporting with exact line numbers")
+    print("[PASS] Assembler error reporting with exact line numbers & state.assembled==False")
 
     # 3. Breakpoints, Step, Backstep, Register Edit, Memory Edit, Cache/Stats Telemetry
     prog_path = write_asm("""
@@ -300,9 +321,358 @@ main:
     os.unlink(fmt_path)
     print("[PASS] Live Hex/Dec Basic column refresh + get_text_segment RPC")
 
+    # 11. Pause, Resume, and Stop during infinite 1-instruction loop without NPE + runId + 1-inst counting
+    loop_path = write_asm("""
+.text
+main:
+    addi $t0, $t0, 1
+loop:
+    j loop
+""")
+    asm_loop, _ = call("assemble", {"filePath": loop_path})
+    assert asm_loop["success"] is True
+    run_res1, _ = call("run", {"speed": 40.0})
+    assert run_res1["started"] is True
+    assert "runId" in run_res1
+    time.sleep(0.05)
+    _, pause_events = call("pause")
+    finished_ev = next((e for e in pause_events if e.get("event") == "run_finished"), None)
+    while finished_ev is None:
+        ev = read_msg()
+        if ev.get("event") == "run_finished":
+            finished_ev = ev
+    assert finished_ev["reason"] == "PAUSED", f"Expected PAUSED, got {finished_ev}"
+    assert finished_ev["done"] is False
+    assert finished_ev["errorMessage"] is None, f"Unexpected NPE/error on pause: {finished_ev}"
+    assert finished_ev["state"]["running"] is False
+    assert finished_ev["runId"] == run_res1["runId"]
+    inst_after_pause = finished_ev["state"]["telemetry"]["totalInstructions"]
+    assert inst_after_pause > 10, f"Expected 1-instruction loop to count >10 executions, got {inst_after_pause}"
+
+    # Resume after Pause, then Stop cleanly without NPE
+    run_res2, _ = call("run", {"speed": 40.0})
+    assert run_res2["started"] is True
+    assert run_res2["runId"] > run_res1["runId"]
+    time.sleep(0.05)
+    _, stop_events = call("stop")
+    finished_ev2 = next((e for e in stop_events if e.get("event") == "run_finished"), None)
+    while finished_ev2 is None:
+        ev = read_msg()
+        if ev.get("event") == "run_finished":
+            finished_ev2 = ev
+    assert finished_ev2["reason"] == "STOPPED", f"Expected STOPPED, got {finished_ev2}"
+    assert finished_ev2["done"] is False
+    assert finished_ev2["errorMessage"] is None, f"Unexpected NPE/error on stop: {finished_ev2}"
+    assert finished_ev2["state"]["telemetry"]["totalInstructions"] > inst_after_pause
+    os.unlink(loop_path)
+    print("[PASS] Pause, Resume & Stop during infinite loop (no NPE, 1-inst loop counting, runId)")
+
+    # 12. Stepping onto blocking read_int syscall (5) without deadlock + Stop during blocking step
+    step_io_path = write_asm("""
+.text
+main:
+    li $v0, 5
+    syscall
+    addi $t0, $v0, 1
+    li $v0, 5
+    syscall
+    li $v0, 10
+    syscall
+""")
+    asm_sio, _ = call("assemble", {"filePath": step_io_path})
+    assert asm_sio["success"] is True
+    call("step", {"count": 1})  # li $v0, 5
+
+    # Send step for blocking syscall 5 asynchronously without blocking for its reply first
+    req_counter += 1
+    step_rid = req_counter
+    proc.stdin.write(json.dumps({"id": step_rid, "method": "step", "params": {"count": 1}}) + "\n")
+    proc.stdin.flush()
+
+    # Wait for input_request, then reply via input_response
+    step_resp = None
+    while step_resp is None:
+        msg = read_msg()
+        if msg.get("event") == "input_request":
+            req_counter += 1
+            proc.stdin.write(json.dumps({
+                "id": req_counter,
+                "method": "input_response",
+                "params": {"requestId": msg["requestId"], "value": "99", "cancelled": False}
+            }) + "\n")
+            proc.stdin.flush()
+        elif msg.get("id") == step_rid:
+            assert msg["ok"], f"Blocking step failed: {msg}"
+            step_resp = msg["result"]
+    gprs_sio = {r["name"]: r["value"] for r in step_resp["state"]["gpr"]}
+    assert gprs_sio["$v0"] == 99, f"Expected $v0==99 after stepped read_int, got {gprs_sio['$v0']}"
+    assert step_resp["reason"] == "MAX_STEPS"
+
+    # Step to the second syscall 5, then Stop cleanly (BridgeIO.StoppedException, no exception)
+    call("step", {"count": 1})  # addi $t0, $v0, 1
+    call("step", {"count": 1})  # li $v0, 5
+    req_counter += 1
+    step_rid2 = req_counter
+    proc.stdin.write(json.dumps({"id": step_rid2, "method": "step", "params": {"count": 1}}) + "\n")
+    proc.stdin.flush()
+
+    step_resp2 = None
+    while step_resp2 is None:
+        msg = read_msg()
+        if msg.get("event") == "input_request":
+            req_counter += 1
+            proc.stdin.write(json.dumps({"id": req_counter, "method": "stop", "params": {}}) + "\n")
+            proc.stdin.flush()
+        elif msg.get("id") == step_rid2:
+            assert msg["ok"], f"Stopped step failed: {msg}"
+            step_resp2 = msg["result"]
+    assert step_resp2["reason"] == "STOPPED", f"Expected STOPPED on stopped step, got {step_resp2}"
+    assert step_resp2["done"] is False
+    assert step_resp2["errorMessage"] is None
+    gprs_sio2 = {r["name"]: r["value"] for r in step_resp2["state"]["gpr"]}
+    assert gprs_sio2["$v0"] == 5, f"Expected $v0 unchanged (5), got {gprs_sio2['$v0']}"
+    os.unlink(step_io_path)
+    print("[PASS] Async step onto blocking read_int (no deadlock) + clean Stop without MIPS exception")
+
+    # 13. Relative File I/O syscalls (13/14/15/16) in assembled file's directory + failed open FD cleanup
+    file_dir = tempfile.mkdtemp(prefix="mars_relio_")
+    try:
+        rel_asm = os.path.join(file_dir, "relio.asm")
+        with open(rel_asm, "w") as f:
+            f.write("""
+.data
+missing: .asciiz "does_not_exist_12345.txt"
+fname:   .asciiz "rel_out.txt"
+msg:     .asciiz "HelloRelativeIO"
+buf:     .space 32
+.text
+main:
+    # 1. Open missing file twice to confirm no FD leak / no ghost 'already open'
+    li $v0, 13
+    la $a0, missing
+    li $a1, 0
+    li $a2, 0
+    syscall
+    move $s0, $v0
+
+    li $v0, 13
+    la $a0, missing
+    li $a1, 0
+    li $a2, 0
+    syscall
+    move $s1, $v0
+
+    # 2. Open relative file for write
+    li $v0, 13
+    la $a0, fname
+    li $a1, 1
+    li $a2, 0
+    syscall
+    move $s2, $v0
+
+    # 3. Write 15 bytes
+    li $v0, 15
+    move $a0, $s2
+    la $a1, msg
+    li $a2, 15
+    syscall
+
+    # 4. Close write fd
+    li $v0, 16
+    move $a0, $s2
+    syscall
+
+    # 5. Re-open relative file for read
+    li $v0, 13
+    la $a0, fname
+    li $a1, 0
+    li $a2, 0
+    syscall
+    move $s3, $v0
+
+    # 6. Read 15 bytes into buf
+    li $v0, 14
+    move $a0, $s3
+    la $a1, buf
+    li $a2, 15
+    syscall
+    move $s4, $v0
+
+    # 7. Close read fd
+    li $v0, 16
+    move $a0, $s3
+    syscall
+
+    # 8. Print buf via syscall 4
+    li $v0, 4
+    la $a0, buf
+    syscall
+
+    li $v0, 10
+    syscall
+""")
+        asm_rel, _ = call("assemble", {"filePath": rel_asm})
+        assert asm_rel["success"] is True
+        call("run", {"speed": 40.0})
+        rel_io_out = ""
+        while True:
+            ev = read_msg()
+            if ev.get("event") == "run_io":
+                rel_io_out += ev["text"]
+            elif ev.get("event") == "run_finished":
+                assert ev["reason"] == "NORMAL_TERMINATION", f"Unexpected: {ev}"
+                gprs_rel = {r["name"]: r["value"] for r in ev["state"]["gpr"]}
+                assert gprs_rel["$s0"] == -1
+                assert gprs_rel["$s1"] == -1
+                assert gprs_rel["$s2"] >= 3
+                assert gprs_rel["$s3"] >= 3
+                assert gprs_rel["$s4"] == 15
+                break
+        assert rel_io_out == "HelloRelativeIO", f"Expected 'HelloRelativeIO', got {rel_io_out!r}"
+        assert os.path.isfile(os.path.join(file_dir, "rel_out.txt"))
+        with open(os.path.join(file_dir, "rel_out.txt"), "r") as rf:
+            assert rf.read() == "HelloRelativeIO"
+    finally:
+        shutil.rmtree(file_dir, ignore_errors=True)
+    print("[PASS] Relative File I/O syscalls (13-16) in assembled file dir + failed open cleanup")
+
+    # 14. configure_tools / disconnect preserving Cache & MemVis stats + scoped reset_tools + clear_mmio_display
+    tool_path = write_asm("""
+.data
+vals: .word 1, 2, 3, 4
+.text
+main:
+    la $s0, vals
+    lw $t0, 0($s0)
+    lw $t1, 4($s0)
+    li $t4, 0xFFFF000C
+    li $t5, 90
+    sw $t5, 0($t4)
+    li $v0, 10
+    syscall
+""")
+    call("configure_tools", {
+        "cacheEnabled": True,
+        "cachePlacement": 0,
+        "cacheReplacement": 0,
+        "cacheSetSize": 1,
+        "cacheNumBlocks": 8,
+        "cacheBlockSizeWords": 4,
+        "memVisEnabled": True,
+        "memVisBase": 0x10010000,
+        "memVisWords": 64,
+        "mmioDisplayEnabled": True,
+    })
+    asm_t, _ = call("assemble", {"filePath": tool_path})
+    assert asm_t["success"] is True
+    call("run", {"speed": 40.0})
+    while True:
+        ev = read_msg()
+        if ev.get("event") == "run_finished":
+            tel_compact = ev["state"]["telemetry"]
+            assert "mmioDisplayText" not in tel_compact, "mmioDisplayText should be omitted from compact stats"
+            assert "mmioRxCtrl" in tel_compact and "mmioTxCtrl" in tel_compact
+            break
+
+    snap1, _ = call("get_tool_snapshot", {"includeMemVis": True})
+    assert snap1["cacheAccesses"] >= 2
+    assert snap1["totalInstructions"] >= 7
+    assert snap1["mmioDisplayText"] == "Z"
+    assert sum(snap1["memVisCounts"]) >= 2
+
+    # Disconnecting cache / re-sending identical cache & memVis params must NOT wipe stats
+    call("configure_tools", {
+        "cacheEnabled": False,
+        "cacheNumBlocks": 8,
+        "cacheBlockSizeWords": 4,
+        "memVisEnabled": False,
+        "memVisBase": 0x10010000,
+        "memVisWords": 64,
+    })
+    snap2, _ = call("get_tool_snapshot", {"includeMemVis": True})
+    assert snap2["cacheAccesses"] == snap1["cacheAccesses"], f"Cache stats wiped on disconnect: {snap2}"
+    assert sum(snap2["memVisCounts"]) == sum(snap1["memVisCounts"]), f"MemVis stats wiped on disconnect: {snap2}"
+
+    # Scoped reset_tools("cache") resets cache only while preserving stats & mmio
+    call("reset_tools", {"scope": "cache"})
+    snap3, _ = call("get_tool_snapshot", {"includeMemVis": True})
+    assert snap3["cacheAccesses"] == 0
+    assert snap3["totalInstructions"] == snap1["totalInstructions"], "Scoped cache reset wiped instruction stats!"
+    assert snap3["mmioDisplayText"] == "Z", "Scoped cache reset wiped MMIO display!"
+    assert sum(snap3["memVisCounts"]) == sum(snap1["memVisCounts"]), "Scoped cache reset wiped MemVis!"
+
+    # clear_mmio_display clears backend MMIO buffer without wiping stats
+    call("clear_mmio_display")
+    snap4, _ = call("get_tool_snapshot")
+    assert snap4["mmioDisplayText"] == "", f"Expected cleared MMIO display, got {snap4['mmioDisplayText']!r}"
+    assert snap4["totalInstructions"] == snap1["totalInstructions"]
+    os.unlink(tool_path)
+    print("[PASS] configure_tools stat preservation, scoped reset_tools, mmioRxCtrl/TxCtrl & clear_mmio_display")
+
+    # 15. SyscallPrintString batching + Syscall 60 (clear_run_io) + CLIFF_TERMINATION + exitCode (syscall 17)
+    batch_path = write_asm("""
+.data
+hello: .asciiz "BatchedHelloWorld!"
+.text
+main:
+    li $v0, 4
+    la $a0, hello
+    syscall
+    li $v0, 60
+    syscall
+    li $v0, 17
+    li $a0, 7
+    syscall
+""")
+    asm_b, _ = call("assemble", {"filePath": batch_path})
+    assert asm_b["success"] is True
+    call("run", {"speed": 40.0})
+    run_io_chunks = []
+    saw_clear_run_io = False
+    while True:
+        ev = read_msg()
+        if ev.get("event") == "run_io":
+            run_io_chunks.append(ev["text"])
+        elif ev.get("event") == "clear_run_io":
+            saw_clear_run_io = True
+        elif ev.get("event") == "run_finished":
+            assert ev["reason"] == "NORMAL_TERMINATION"
+            assert ev["exitCode"] == 7, f"Expected exitCode 7, got {ev}"
+            break
+    assert run_io_chunks == ["BatchedHelloWorld!"], f"Expected single batched run_io event, got {run_io_chunks}"
+    assert saw_clear_run_io is True, "Expected clear_run_io event from syscall 60"
+    os.unlink(batch_path)
+
+    cliff_path = write_asm("""
+.text
+main:
+    addi $t0, $zero, 123
+""")
+    asm_c, _ = call("assemble", {"filePath": cliff_path})
+    assert asm_c["success"] is True
+    call("run", {"speed": 40.0})
+    while True:
+        ev = read_msg()
+        if ev.get("event") == "run_finished":
+            assert ev["reason"] == "CLIFF_TERMINATION", f"Expected CLIFF_TERMINATION, got {ev}"
+            assert ev["exitCode"] == 0
+            break
+    os.unlink(cliff_path)
+
+    # Confirm failed assemble after a valid assemble clears state.assembled to False
+    bad_after_path = write_asm(".text\n    bogus_op $t0\n")
+    bad_after, _ = call("assemble", {"filePath": bad_after_path})
+    assert bad_after["success"] is False
+    assert bad_after["state"]["assembled"] is False
+    os.unlink(bad_after_path)
+    print("[PASS] SyscallPrintString batching, syscall 60 clear_run_io, exitCode & CLIFF_TERMINATION")
+
     call("shutdown")
     proc.wait(timeout=5)
-    print("\nALL 10 MARS BACKEND TEST SUITES PASSED!")
+    stderr_out = proc.stderr.read().strip()
+    assert stderr_out == "", f"Unexpected stderr output from Java backend:\n{stderr_out}"
+    print("[PASS] Zero stderr warnings/errors from JVM")
+    print("\nALL 15 MARS BACKEND TEST SUITES PASSED!")
 except Exception:
     proc.terminate()
     raise

@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * JSON-Line RPC Bridge for the native macOS MARS MIPS IDE.
@@ -46,7 +47,20 @@ public class MarsBridge {
             return t;
         }
     });
+    private final ExecutorService toolIoExecutor = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "MarsBridge-ToolIO");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private volatile boolean finishing = false;
+    private final Object simDoneLock = new Object();
+    private volatile Future<?> activeSimFuture = null;
+    private final AtomicLong runGeneration = new AtomicLong(0);
+    private final Object sleepLock = new Object();
+
     private volatile boolean stopRequested = false;
     private volatile boolean pauseRequested = false;
     private volatile double runSpeed = 40.0; // 40.0 == unlimited
@@ -76,19 +90,18 @@ public class MarsBridge {
         // Redirect System.out so stray prints inside MARS never corrupt our JSON-line protocol
         System.setOut(new PrintStream(new OutputStream() {
             private final ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            public void write(int b) {
+            public synchronized void write(int b) {
+                buf.write(b);
                 if (b == '\n') {
                     flush();
-                } else {
-                    buf.write(b);
                 }
             }
-            public void flush() {
+            public synchronized void flush() {
                 if (buf.size() > 0) {
                     String s = new String(buf.toByteArray(), StandardCharsets.UTF_8);
                     buf.reset();
                     if (BridgeIO.isActive()) {
-                        BridgeIO.emitMarsMessage(s + "\n");
+                        BridgeIO.emitMarsMessage(s);
                     }
                 }
             }
@@ -100,9 +113,20 @@ public class MarsBridge {
 
     private void emit(Map<String, Object> obj) {
         String line = JsonCodec.stringify(obj);
+        boolean broken;
         synchronized (writeLock) {
             rpcOut.println(line);
             rpcOut.flush();
+            broken = rpcOut.checkError();
+        }
+        if (broken) {
+            stopRequested = true;
+            BridgeIO.cancelAllPending();
+            synchronized (sleepLock) {
+                sleepLock.notifyAll();
+            }
+            Simulator.getInstance().stopExecution(null);
+            System.exit(0);
         }
     }
 
@@ -149,12 +173,22 @@ public class MarsBridge {
                     ? (Map<String, Object>) req.get("params")
                     : Collections.<String, Object>emptyMap();
 
-                Object result = dispatch(method, params);
-                sendResponse(id, true, result, null);
+                if ("step".equals(method)) {
+                    handleStepAsync(id, params);
+                } else {
+                    Object result = dispatch(method, params);
+                    sendResponse(id, true, result, null);
+                }
             } catch (Throwable t) {
-                sendResponse(id, false, null, t.getMessage() != null ? t.getMessage() : t.toString());
+                String errMsg = t.getMessage() != null ? t.getMessage() : t.toString();
+                if (id != null) {
+                    sendResponse(id, false, null, errMsg);
+                } else {
+                    BridgeIO.emitMarsMessage("MarsBridge RPC error: " + errMsg + "\n");
+                }
             }
         }
+        waitForSimStop(1500);
         System.exit(0);
     }
 
@@ -167,8 +201,6 @@ public class MarsBridge {
             return handleUpdateSettings(params);
         } else if ("assemble".equals(method)) {
             return handleAssemble(params);
-        } else if ("step".equals(method)) {
-            return handleStep(params);
         } else if ("backstep".equals(method)) {
             return handleBackstep();
         } else if ("run".equals(method)) {
@@ -181,6 +213,9 @@ public class MarsBridge {
             return handleReset(params);
         } else if ("set_speed".equals(method)) {
             runSpeed = numDouble(params.get("speed"), 40.0);
+            synchronized (sleepLock) {
+                sleepLock.notifyAll();
+            }
             return mapOf("speed", runSpeed);
         } else if ("get_state".equals(method)) {
             return buildFullExecutionState(null, null, null, null);
@@ -210,8 +245,13 @@ public class MarsBridge {
         } else if ("get_tool_snapshot".equals(method)) {
             return telemetry.buildSnapshot(params);
         } else if ("reset_tools".equals(method)) {
-            telemetry.reset();
-            return mapOf("reset", true);
+            String scope = str(params.get("scope"), "all");
+            if (scope.isEmpty()) scope = "all";
+            telemetry.reset(scope);
+            return mapOf("reset", true, "scope", scope);
+        } else if ("clear_mmio_display".equals(method)) {
+            telemetry.clearMmioDisplay();
+            return mapOf("cleared", true);
         } else if ("mmio_key_press".equals(method)) {
             int ch = numInt(params.get("charCode"), 0);
             telemetry.injectKeyboardChar(ch);
@@ -225,7 +265,9 @@ public class MarsBridge {
         } else if ("get_help_html".equals(method)) {
             return handleGetHelpHtml(str(params.get("filename"), "MarsHelpIntro.html"));
         } else if ("shutdown".equals(method)) {
-            handleStop();
+            waitForSimStop(1500);
+            toolIoExecutor.shutdownNow();
+            simExecutor.shutdownNow();
             new Thread(new Runnable() {
                 public void run() {
                     try { Thread.sleep(50); } catch (InterruptedException ignored) {}
@@ -235,6 +277,81 @@ public class MarsBridge {
             return mapOf("bye", true);
         }
         throw new IllegalArgumentException("Unknown method: " + method);
+    }
+
+    // -------------------------------------------------------------------------
+    // EXECUTION COORDINATION HELPERS
+    // -------------------------------------------------------------------------
+
+    private void awaitFinishingIfNeeded() {
+        if (!running.get() || !finishing) {
+            return;
+        }
+        long deadline = System.currentTimeMillis() + 500L;
+        synchronized (simDoneLock) {
+            while (running.get() && finishing) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) break;
+                try {
+                    simDoneLock.wait(rem);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    private void waitForSimStop(long timeoutMs) {
+        Future<?> fut = activeSimFuture;
+        if (!running.get() && (fut == null || fut.isDone())) {
+            return;
+        }
+        stopRequested = true;
+        pauseRequested = false;
+        BridgeIO.cancelAllPending();
+        synchronized (sleepLock) {
+            sleepLock.notifyAll();
+        }
+        Simulator.getInstance().stopExecution(null);
+        if (fut != null && !fut.isDone()) {
+            try {
+                fut.get(timeoutMs, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException te) {
+                fut.cancel(true);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException ignored) {
+            } catch (CancellationException ignored) {
+            }
+        }
+        long deadline = System.currentTimeMillis() + Math.min(250L, timeoutMs);
+        synchronized (simDoneLock) {
+            while (running.get()) {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem <= 0L) break;
+                try {
+                    simDoneLock.wait(rem);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+    }
+
+    private void finishSimRun() {
+        synchronized (simDoneLock) {
+            running.set(false);
+            finishing = false;
+            simDoneLock.notifyAll();
+        }
+    }
+
+    private static String completionReasonFromSimulator() {
+        return (Simulator.getInstance().getLastReturnReason() == Simulator.CLIFF_TERMINATION)
+            ? "CLIFF_TERMINATION"
+            : "NORMAL_TERMINATION";
     }
 
     // -------------------------------------------------------------------------
@@ -362,11 +479,10 @@ public class MarsBridge {
         knownMeta.put("mars.tools.ScavengerHunt", new String[]{"ScavengerHunt", "Interactive MIPS programming game"});
         knownMeta.put("mars.tools.ScreenMagnifier", new String[]{"Screen Magnifier", "Classic screen magnifier utility"});
 
+        ClassLoader cl = MarsBridge.class.getClassLoader();
         Set<String> classNames = new LinkedHashSet<String>();
         try {
-            ArrayList discovered = FilenameFinder.getFilenameList(
-                MarsBridge.class.getClassLoader(), "mars/tools", "class"
-            );
+            ArrayList discovered = FilenameFinder.getFilenameList(cl, "mars/tools", "class");
             if (discovered != null) {
                 for (int i = 0; i < discovered.size(); i++) {
                     String fname = String.valueOf(discovered.get(i));
@@ -386,7 +502,7 @@ public class MarsBridge {
         List<Map<String, Object>> list = new ArrayList<Map<String, Object>>();
         for (String clsName : classNames) {
             try {
-                Class<?> cls = Class.forName(clsName);
+                Class<?> cls = Class.forName(clsName, false, cl);
                 int mods = cls.getModifiers();
                 if (!MarsTool.class.isAssignableFrom(cls) || Modifier.isAbstract(mods) || Modifier.isInterface(mods)) {
                     continue;
@@ -455,6 +571,7 @@ public class MarsBridge {
         boolean prevAddrHex = s.getBooleanSetting(Settings.DISPLAY_ADDRESSES_IN_HEX);
         boolean prevValHex = s.getBooleanSetting(Settings.DISPLAY_VALUES_IN_HEX);
         boolean prevDelayedBranching = s.getBooleanSetting(Settings.DELAYED_BRANCHING_ENABLED);
+        boolean prevStartAtMain = s.getBooleanSetting(Settings.START_AT_MAIN);
         String prevMemConfig = MemoryConfigurations.getCurrentConfiguration().getConfigurationIdentifier();
 
         setBoolIfPresent(s, params, "extendedAssembler", Settings.EXTENDED_ASSEMBLER_ENABLED);
@@ -482,10 +599,7 @@ public class MarsBridge {
             String cfgName = str(params.get("memoryConfiguration"), "Default");
             MemoryConfiguration cfg = MemoryConfigurations.getConfigurationByName(cfgName);
             if (cfg != null && !cfg.getConfigurationIdentifier().equals(prevMemConfig)) {
-                if (running.get()) {
-                    handleStop();
-                    try { Thread.sleep(30); } catch (InterruptedException ignored) {}
-                }
+                waitForSimStop(1500);
                 s.setMemoryConfiguration(cfgName);
                 MemoryConfigurations.setCurrentConfiguration(cfg);
                 telemetry.reattachAfterMemoryReset();
@@ -494,6 +608,7 @@ public class MarsBridge {
         }
 
         boolean delayedChanged = (s.getBooleanSetting(Settings.DELAYED_BRANCHING_ENABLED) != prevDelayedBranching);
+        boolean startAtMainChanged = (s.getBooleanSetting(Settings.START_AT_MAIN) != prevStartAtMain);
         boolean hexFmtChanged = (s.getBooleanSetting(Settings.DISPLAY_ADDRESSES_IN_HEX) != prevAddrHex)
             || (s.getBooleanSetting(Settings.DISPLAY_VALUES_IN_HEX) != prevValHex);
 
@@ -502,13 +617,11 @@ public class MarsBridge {
         out.put("currentMemoryConfig", buildCurrentMemoryConfigMap());
 
         if (memConfigChanged || (delayedChanged && assembled)) {
+            waitForSimStop(1500);
             boolean reassembled = false;
+            Globals.exitCode = 0;
             if (assembled && lastProgramsToAssemble != null && Globals.program != null) {
                 try {
-                    if (running.get()) {
-                        handleStop();
-                        try { Thread.sleep(30); } catch (InterruptedException ignored) {}
-                    }
                     Globals.program.assemble(lastProgramsToAssemble, lastExtendedEnabled, lastWarningsAreErrors);
                     RegisterFile.resetRegisters();
                     Coprocessor1.resetRegisters();
@@ -521,7 +634,7 @@ public class MarsBridge {
                     started = false;
                     lastExecutedPC = -1;
                     lastWrittenDataAddr = null;
-                    telemetry.reset();
+                    telemetry.reset("all");
                     telemetry.reattachAfterMemoryReset();
                     snapshotRegistersBaseline();
                     reassembled = true;
@@ -540,15 +653,22 @@ public class MarsBridge {
                 Coprocessor1.clearConditionFlags();
                 Coprocessor0.resetRegisters();
                 clearDelayedBranch();
-                telemetry.reset();
+                telemetry.reset("all");
                 telemetry.reattachAfterMemoryReset();
                 snapshotRegistersBaseline();
             }
             out.put("textSegment", reassembled ? buildTextSegmentList() : Collections.emptyList());
             out.put("labels", reassembled ? buildLabelsList() : Collections.emptyList());
             out.put("state", buildFullExecutionState(Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), null));
-        } else if (hexFmtChanged && assembled) {
-            out.put("textSegment", buildTextSegmentList());
+        } else {
+            if (startAtMainChanged && assembled && resetState) {
+                RegisterFile.initializeProgramCounter(s.getBooleanSetting(Settings.START_AT_MAIN));
+                snapshotRegistersBaseline();
+                out.put("state", buildFullExecutionState(Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), null));
+            }
+            if (hexFmtChanged && assembled) {
+                out.put("textSegment", buildTextSegmentList());
+            }
         }
         return out;
     }
@@ -565,39 +685,59 @@ public class MarsBridge {
 
     @SuppressWarnings("unchecked")
     private Map<String, Object> handleAssemble(Map<String, Object> params) {
-        if (running.get()) {
-            handleStop();
-        }
+        waitForSimStop(1500);
         String filePath = str(params.get("filePath"), "");
         if (filePath.isEmpty()) {
             throw new IllegalArgumentException("filePath is required");
         }
         String programArgs = str(params.get("programArgs"), "");
         lastProgramArgs = programArgs;
+        Globals.exitCode = 0;
+
+        // Set relative File I/O working directory from the assembled file's directory
+        File parentDir = new File(filePath).getParentFile();
+        if (parentDir != null && parentDir.isDirectory() && !parentDir.getName().startsWith("MARS_Scratch_")) {
+            SystemIO.setWorkingDirectory(parentDir);
+        } else {
+            SystemIO.setWorkingDirectory(new File(System.getProperty("user.home", ".")));
+        }
 
         Settings s = Globals.getSettings();
         boolean extended = s.getBooleanSetting(Settings.EXTENDED_ASSEMBLER_ENABLED);
         boolean warningsAreErrors = s.getBooleanSetting(Settings.WARNINGS_ARE_ERRORS);
         boolean assembleAll = s.getBooleanSetting(Settings.ASSEMBLE_ALL_ENABLED);
 
-        ArrayList filesToAssemble = new ArrayList();
-        if (assembleAll) {
-            File parent = new File(filePath).getParentFile();
-            if (parent != null) {
-                filesToAssemble = FilenameFinder.getFilenameList(parent.getPath(), Globals.fileExtensions);
-            }
-            if (!filesToAssemble.contains(filePath)) {
-                filesToAssemble.add(0, filePath);
-            }
-        } else {
-            filesToAssemble.add(filePath);
-        }
-
         String exceptionHandler = null;
+        String exceptionHandlerCanon = null;
         if (s.getBooleanSetting(Settings.EXCEPTION_HANDLER_ENABLED)
             && s.getExceptionHandler() != null
             && s.getExceptionHandler().length() > 0) {
             exceptionHandler = s.getExceptionHandler();
+            exceptionHandlerCanon = canonicalPathSafe(exceptionHandler);
+        }
+
+        ArrayList filesToAssemble = new ArrayList();
+        if (assembleAll) {
+            Set<String> seenCanon = new HashSet<String>();
+            filesToAssemble.add(filePath);
+            seenCanon.add(canonicalPathSafe(filePath));
+            if (exceptionHandlerCanon != null) {
+                seenCanon.add(exceptionHandlerCanon);
+            }
+            if (parentDir != null) {
+                ArrayList found = FilenameFinder.getFilenameList(parentDir.getPath(), Globals.fileExtensions);
+                if (found != null) {
+                    for (int i = 0; i < found.size(); i++) {
+                        String candidate = String.valueOf(found.get(i));
+                        String canon = canonicalPathSafe(candidate);
+                        if (seenCanon.add(canon)) {
+                            filesToAssemble.add(candidate);
+                        }
+                    }
+                }
+            }
+        } else {
+            filesToAssemble.add(filePath);
         }
 
         StringBuilder msgLog = new StringBuilder();
@@ -630,6 +770,7 @@ public class MarsBridge {
             resetState = true;
             lastExecutedPC = -1;
             lastWrittenDataAddr = null;
+            Globals.exitCode = 0;
 
             RegisterFile.resetRegisters();
             Coprocessor1.resetRegisters();
@@ -641,7 +782,7 @@ public class MarsBridge {
 
             // Program arguments are applied once when execution actually starts (step/run from resetState),
             // matching official MARS ExecutePane behavior and preventing double-application on $sp.
-            telemetry.reset();
+            telemetry.reset("all");
             telemetry.reattachAfterMemoryReset();
             snapshotRegistersBaseline();
 
@@ -661,13 +802,28 @@ public class MarsBridge {
                 msgLog.append(pe.toString()).append("\n");
             }
             msgLog.append("Assemble: operation completed with errors.\n");
+            lastProgramsToAssemble = null;
             assembled = false;
+            started = false;
+            resetState = true;
+            lastExecutedPC = -1;
+            lastWrittenDataAddr = null;
+            Globals.exitCode = 0;
 
             Map<String, Object> result = new LinkedHashMap<String, Object>();
             result.put("success", false);
             result.put("messages", msgLog.toString());
             result.put("errors", errorItems);
+            result.put("state", buildFullExecutionState(Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), null));
             return result;
+        }
+    }
+
+    private static String canonicalPathSafe(String path) {
+        try {
+            return new File(path).getCanonicalPath();
+        } catch (IOException e) {
+            return new File(path).getAbsolutePath();
         }
     }
 
@@ -690,57 +846,100 @@ public class MarsBridge {
     // STEP / BACKSTEP / RUN / PAUSE / STOP / RESET
     // -------------------------------------------------------------------------
 
-    private Map<String, Object> handleStep(Map<String, Object> params) {
+    private void handleStepAsync(final Object id, final Map<String, Object> params) {
+        awaitFinishingIfNeeded();
         ensureAssembled();
-        if (running.get()) {
+        if (!running.compareAndSet(false, true)) {
             throw new IllegalStateException("Simulator is currently running");
         }
-        int steps = Math.max(1, numInt(params.get("count"), 1));
+
+        final int steps = Math.max(1, numInt(params.get("count"), 1));
+        final boolean applyArgs = resetState;
         if (resetState) {
             if (params.containsKey("programArgs")) {
                 lastProgramArgs = str(params.get("programArgs"), "");
             }
-            applyProgramArgumentsIfNeeded(lastProgramArgs);
             resetState = false;
         }
+
+        stopRequested = false;
+        pauseRequested = false;
+        BridgeIO.clearStopRequested();
+        Simulator.getInstance().clearPendingStop();
         started = true;
-        int pcBefore = RegisterFile.getProgramCounter();
-        lastExecutedPC = pcBefore;
-        lastWrittenDataAddr = null;
-        snapshotRegistersBaseline();
+        runGeneration.incrementAndGet();
 
-        String reason = "MAX_STEPS";
-        String errorMsg = null;
-        boolean done = false;
-        try {
-            done = Globals.program.simulateFromPC(null, steps, null);
-            if (done) {
-                reason = "NORMAL_TERMINATION";
+        activeSimFuture = simExecutor.submit(new Runnable() {
+            public void run() {
+                String reason = "MAX_STEPS";
+                String errorMsg = null;
+                boolean done = false;
+                try {
+                    if (applyArgs) {
+                        applyProgramArgumentsIfNeeded(lastProgramArgs);
+                    }
+                    int pcBefore = RegisterFile.getProgramCounter();
+                    lastExecutedPC = pcBefore;
+                    lastWrittenDataAddr = null;
+                    telemetry.clearTextSegmentDirty();
+                    snapshotRegistersBaseline();
+
+                    done = Globals.program.simulateFromPC(null, steps, null);
+                    if (stopRequested) {
+                        reason = "STOPPED";
+                        done = false;
+                    } else if (pauseRequested) {
+                        reason = "PAUSED";
+                        done = false;
+                    } else if (done) {
+                        reason = completionReasonFromSimulator();
+                    }
+                } catch (BridgeIO.StoppedException se) {
+                    done = false;
+                    reason = "STOPPED";
+                } catch (ProcessingException pe) {
+                    done = true;
+                    reason = "EXCEPTION";
+                    errorMsg = pe.errors() != null ? pe.errors().generateErrorReport() : pe.toString();
+                } catch (Throwable t) {
+                    done = true;
+                    reason = "EXCEPTION";
+                    errorMsg = t.getMessage() != null ? t.getMessage() : t.toString();
+                } finally {
+                    try {
+                        if (done || stopRequested) {
+                            SystemIO.resetFiles();
+                        }
+                        List<Integer> changedG = diffGpr();
+                        List<Integer> changed0 = diffCp0();
+                        List<Integer> changed1 = diffCp1();
+                        snapshotRegistersBaseline();
+
+                        boolean smcEnabled = Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED);
+                        boolean smcDirty = smcEnabled && telemetry.consumeTextSegmentDirty();
+
+                        Map<String, Object> out = new LinkedHashMap<String, Object>();
+                        out.put("done", done);
+                        out.put("reason", reason);
+                        out.put("exitCode", Globals.exitCode);
+                        out.put("errorMessage", errorMsg);
+                        out.put("state", buildFullExecutionState(changedG, changed0, changed1, lastWrittenDataAddr, Simulator.inDelaySlot(), false));
+                        out.put("textSegmentDirty", smcDirty);
+                        if (smcDirty) {
+                            out.put("textSegment", buildTextSegmentList());
+                        }
+                        finishing = true;
+                        sendResponse(id, true, out, null);
+                    } finally {
+                        finishSimRun();
+                    }
+                }
             }
-        } catch (ProcessingException pe) {
-            done = true;
-            reason = "EXCEPTION";
-            errorMsg = pe.errors() != null ? pe.errors().generateErrorReport() : pe.toString();
-        }
-
-        List<Integer> changedG = diffGpr();
-        List<Integer> changed0 = diffCp0();
-        List<Integer> changed1 = diffCp1();
-        snapshotRegistersBaseline();
-
-        Map<String, Object> out = new LinkedHashMap<String, Object>();
-        out.put("done", done);
-        out.put("reason", reason);
-        out.put("errorMessage", errorMsg);
-        out.put("state", buildFullExecutionState(changedG, changed0, changed1, lastWrittenDataAddr));
-        out.put("textSegmentDirty", Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED));
-        if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)) {
-            out.put("textSegment", buildTextSegmentList());
-        }
-        return out;
+        });
     }
 
     private Map<String, Object> handleBackstep() {
+        awaitFinishingIfNeeded();
         ensureAssembled();
         if (running.get()) {
             throw new IllegalStateException("Simulator is currently running");
@@ -752,10 +951,19 @@ public class MarsBridge {
             out.put("state", buildFullExecutionState(Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), Collections.<Integer>emptyList(), null));
             return out;
         }
-        snapshotRegistersBaseline();
-        lastWrittenDataAddr = null;
-        boolean bsDelay = bs.inDelaySlot();
-        bs.backStep();
+        boolean bsDelay;
+        synchronized (Globals.memoryAndRegistersLock) {
+            snapshotRegistersBaseline();
+            lastWrittenDataAddr = null;
+            bsDelay = bs.inDelaySlot();
+            telemetry.setSuppressTelemetry(true);
+            try {
+                bs.backStep();
+            } finally {
+                telemetry.setSuppressTelemetry(false);
+            }
+            lastExecutedPC = -1;
+        }
         List<Integer> changedG = diffGpr();
         List<Integer> changed0 = diffCp0();
         List<Integer> changed1 = diffCp1();
@@ -763,7 +971,7 @@ public class MarsBridge {
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("performed", true);
-        out.put("state", buildFullExecutionState(changedG, changed0, changed1, lastWrittenDataAddr, bsDelay));
+        out.put("state", buildFullExecutionState(changedG, changed0, changed1, lastWrittenDataAddr, bsDelay, false));
         if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)) {
             out.put("textSegment", buildTextSegmentList());
         }
@@ -771,8 +979,9 @@ public class MarsBridge {
     }
 
     private Map<String, Object> handleRun(final Map<String, Object> params) {
+        awaitFinishingIfNeeded();
         ensureAssembled();
-        if (running.get()) {
+        if (!running.compareAndSet(false, true)) {
             return mapOf("started", false, "reason", "already_running");
         }
 
@@ -780,38 +989,54 @@ public class MarsBridge {
         if (params.containsKey("speed")) {
             runSpeed = numDouble(params.get("speed"), runSpeed);
         }
+        final boolean applyArgs = resetState;
         if (resetState) {
             if (params.containsKey("programArgs")) {
                 lastProgramArgs = str(params.get("programArgs"), "");
             }
-            applyProgramArgumentsIfNeeded(lastProgramArgs);
             resetState = false;
         }
 
         stopRequested = false;
         pauseRequested = false;
+        BridgeIO.clearStopRequested();
+        Simulator.getInstance().clearPendingStop();
         started = true;
-        running.set(true);
+        final long gen = runGeneration.incrementAndGet();
 
-        simExecutor.submit(new Runnable() {
+        activeSimFuture = simExecutor.submit(new Runnable() {
             public void run() {
                 String reason = "NORMAL_TERMINATION";
                 String errorMsg = null;
                 boolean done = false;
                 try {
+                    if (applyArgs) {
+                        applyProgramArgumentsIfNeeded(lastProgramArgs);
+                    }
+                    telemetry.clearTextSegmentDirty();
                     if (runSpeed >= 40.0) {
                         // Flat-out unlimited speed via real MARS Simulator
                         snapshotRegistersBaseline();
                         lastWrittenDataAddr = null;
-                        done = Globals.program.simulateFromPC(breakpoints, -1, null);
                         if (stopRequested) {
                             reason = "STOPPED";
+                            done = false;
                         } else if (pauseRequested) {
                             reason = "PAUSED";
-                        } else if (!done) {
-                            reason = "BREAKPOINT";
+                            done = false;
                         } else {
-                            reason = "NORMAL_TERMINATION";
+                            done = Globals.program.simulateFromPC(breakpoints, -1, null);
+                            if (stopRequested) {
+                                reason = "STOPPED";
+                                done = false;
+                            } else if (pauseRequested) {
+                                reason = "PAUSED";
+                                done = false;
+                            } else if (!done) {
+                                reason = "BREAKPOINT";
+                            } else {
+                                reason = completionReasonFromSimulator();
+                            }
                         }
                     } else {
                         // Timed interactive speed: step instruction-by-instruction and stream live updates
@@ -839,14 +1064,19 @@ public class MarsBridge {
 
                             Map<String, Object> tick = new LinkedHashMap<String, Object>();
                             tick.put("event", "state_tick");
-                            tick.put("state", buildFullExecutionState(cg, c0, c1, lastWrittenDataAddr));
-                            if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)) {
+                            tick.put("runId", gen);
+                            tick.put("state", buildFullExecutionState(cg, c0, c1, lastWrittenDataAddr, Simulator.inDelaySlot(), true));
+                            if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)
+                                && telemetry.consumeTextSegmentDirty()) {
                                 tick.put("textSegment", buildTextSegmentList());
                             }
                             emit(tick);
 
                             if (done) {
-                                reason = "NORMAL_TERMINATION";
+                                reason = completionReasonFromSimulator();
+                                break;
+                            }
+                            if (stopRequested || pauseRequested) {
                                 break;
                             }
                             if (bpSet.contains(RegisterFile.getProgramCounter())) {
@@ -857,23 +1087,50 @@ public class MarsBridge {
                             double currentSpeed = runSpeed;
                             if (currentSpeed >= 40.0) {
                                 // User moved slider to max mid-run: finish flat-out!
-                                done = Globals.program.simulateFromPC(breakpoints, -1, null);
-                                if (stopRequested) reason = "STOPPED";
-                                else if (pauseRequested) reason = "PAUSED";
-                                else if (!done) reason = "BREAKPOINT";
-                                else reason = "NORMAL_TERMINATION";
+                                if (stopRequested) {
+                                    reason = "STOPPED";
+                                    done = false;
+                                } else if (pauseRequested) {
+                                    reason = "PAUSED";
+                                    done = false;
+                                } else {
+                                    done = Globals.program.simulateFromPC(breakpoints, -1, null);
+                                    if (stopRequested) {
+                                        reason = "STOPPED";
+                                        done = false;
+                                    } else if (pauseRequested) {
+                                        reason = "PAUSED";
+                                        done = false;
+                                    } else if (!done) {
+                                        reason = "BREAKPOINT";
+                                    } else {
+                                        reason = completionReasonFromSimulator();
+                                    }
+                                }
                                 break;
                             }
                             long sleepMs = Math.max(10L, (long) (1000.0 / Math.max(0.05, currentSpeed)));
-                            try {
-                                Thread.sleep(sleepMs);
-                            } catch (InterruptedException ie) {
-                                break;
+                            synchronized (sleepLock) {
+                                if (!stopRequested && !pauseRequested && runSpeed < 40.0) {
+                                    try {
+                                        sleepLock.wait(sleepMs);
+                                    } catch (InterruptedException ie) {
+                                        break;
+                                    }
+                                }
                             }
                         }
-                        if (stopRequested) reason = "STOPPED";
-                        else if (pauseRequested) reason = "PAUSED";
+                        if (stopRequested) {
+                            reason = "STOPPED";
+                            done = false;
+                        } else if (pauseRequested) {
+                            reason = "PAUSED";
+                            done = false;
+                        }
                     }
+                } catch (BridgeIO.StoppedException se) {
+                    done = false;
+                    reason = "STOPPED";
                 } catch (ProcessingException pe) {
                     done = true;
                     reason = "EXCEPTION";
@@ -883,34 +1140,44 @@ public class MarsBridge {
                     reason = "EXCEPTION";
                     errorMsg = t.getMessage() != null ? t.getMessage() : t.toString();
                 } finally {
-                    running.set(false);
-                    if (done || stopRequested) {
-                        SystemIO.resetFiles();
-                    }
-                    List<Integer> cg = diffGpr();
-                    List<Integer> c0 = diffCp0();
-                    List<Integer> c1 = diffCp1();
-                    snapshotRegistersBaseline();
+                    try {
+                        if (done || stopRequested) {
+                            SystemIO.resetFiles();
+                        }
+                        List<Integer> cg = diffGpr();
+                        List<Integer> c0 = diffCp0();
+                        List<Integer> c1 = diffCp1();
+                        snapshotRegistersBaseline();
 
-                    Map<String, Object> ev = new LinkedHashMap<String, Object>();
-                    ev.put("event", "run_finished");
-                    ev.put("done", done);
-                    ev.put("reason", reason);
-                    ev.put("errorMessage", errorMsg);
-                    ev.put("state", buildFullExecutionState(cg, c0, c1, lastWrittenDataAddr));
-                    if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)) {
-                        ev.put("textSegment", buildTextSegmentList());
+                        Map<String, Object> ev = new LinkedHashMap<String, Object>();
+                        ev.put("event", "run_finished");
+                        ev.put("runId", gen);
+                        ev.put("done", done);
+                        ev.put("reason", reason);
+                        ev.put("exitCode", Globals.exitCode);
+                        ev.put("errorMessage", errorMsg);
+                        ev.put("state", buildFullExecutionState(cg, c0, c1, lastWrittenDataAddr, Simulator.inDelaySlot(), false));
+                        if (Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)
+                            && telemetry.consumeTextSegmentDirty()) {
+                            ev.put("textSegment", buildTextSegmentList());
+                        }
+                        finishing = true;
+                        emit(ev);
+                    } finally {
+                        finishSimRun();
                     }
-                    emit(ev);
                 }
             }
         });
 
-        return mapOf("started", true);
+        return mapOf("started", true, "runId", gen);
     }
 
     private Map<String, Object> handlePause() {
         pauseRequested = true;
+        synchronized (sleepLock) {
+            sleepLock.notifyAll();
+        }
         Simulator.getInstance().stopExecution(null);
         return mapOf("paused", true);
     }
@@ -919,16 +1186,18 @@ public class MarsBridge {
         stopRequested = true;
         pauseRequested = false;
         BridgeIO.cancelAllPending();
+        synchronized (sleepLock) {
+            sleepLock.notifyAll();
+        }
         Simulator.getInstance().stopExecution(null);
-        SystemIO.resetFiles();
+        if (!running.get()) {
+            SystemIO.resetFiles();
+        }
         return mapOf("stopped", true);
     }
 
     private Map<String, Object> handleReset(Map<String, Object> params) throws Exception {
-        if (running.get()) {
-            handleStop();
-            try { Thread.sleep(30); } catch (InterruptedException ignored) {}
-        }
+        waitForSimStop(1500);
         if (lastProgramsToAssemble == null || Globals.program == null) {
             throw new IllegalStateException("No assembled program to reset");
         }
@@ -936,6 +1205,7 @@ public class MarsBridge {
             ? str(params.get("programArgs"), "")
             : lastProgramArgs;
         lastProgramArgs = programArgs;
+        Globals.exitCode = 0;
 
         Globals.program.assemble(lastProgramsToAssemble, lastExtendedEnabled, lastWarningsAreErrors);
         RegisterFile.resetRegisters();
@@ -950,7 +1220,7 @@ public class MarsBridge {
         started = false;
         lastExecutedPC = -1;
         lastWrittenDataAddr = null;
-        telemetry.reset();
+        telemetry.reset("all");
         telemetry.reattachAfterMemoryReset();
         snapshotRegistersBaseline();
 
@@ -978,9 +1248,13 @@ public class MarsBridge {
 
     private Map<String, Object> readMemoryChunk(int startAddress, int wordCount) {
         int alignedStart = startAddress & ~3;
-        List<Map<String, Object>> words = new ArrayList<Map<String, Object>>(wordCount);
-        for (int i = 0; i < wordCount; i++) {
-            int addr = alignedStart + i * 4;
+        long startUnsigned = alignedStart & 0xFFFFFFFFL;
+        long maxWords = ((0xFFFFFFFFL - startUnsigned) / 4L) + 1L;
+        int safeCount = (int) Math.min((long) wordCount, maxWords);
+
+        List<Map<String, Object>> words = new ArrayList<Map<String, Object>>(safeCount);
+        for (int i = 0; i < safeCount; i++) {
+            int addr = (int) (startUnsigned + (long) i * 4L);
             int val = 0;
             try {
                 val = Globals.memory.getWordNoNotify(addr);
@@ -1004,6 +1278,9 @@ public class MarsBridge {
     }
 
     private Map<String, Object> handleSetMemoryWord(Map<String, Object> params) throws Exception {
+        if (running.get()) {
+            throw new IllegalStateException("Pause or stop execution before editing memory.");
+        }
         int addr = numInt(params.get("address"), 0);
         int val = numInt(params.get("value"), 0);
         synchronized (Globals.memoryAndRegistersLock) {
@@ -1012,8 +1289,6 @@ public class MarsBridge {
                     throw new IllegalStateException("Enable 'Self-modifying code' in Settings to edit text segment machine code.");
                 }
                 Globals.memory.setRawWord(addr, val);
-                ProgramStatement ps = new ProgramStatement(val, addr);
-                Globals.memory.setStatement(addr, ps);
             } else if (Memory.inKernelTextSegment(addr)) {
                 if (!Globals.getSettings().getBooleanSetting(Settings.SELF_MODIFYING_CODE_ENABLED)) {
                     throw new IllegalStateException("Enable 'Self-modifying code' in Settings to edit text segment machine code.");
@@ -1033,14 +1308,38 @@ public class MarsBridge {
         return out;
     }
 
+    private static int parseInt32(String rawVal) {
+        String s = rawVal.trim();
+        if (s.startsWith("0x") || s.startsWith("0X")) {
+            return Integer.parseUnsignedInt(s.substring(2), 16);
+        }
+        return Binary.stringToInt(s);
+    }
+
+    private static boolean isValidCp0Register(int id) {
+        Register[] regs = Coprocessor0.getRegisters();
+        for (int i = 0; i < regs.length; i++) {
+            if (regs[i].getNumber() == id) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Map<String, Object> handleSetRegister(Map<String, Object> params) throws Exception {
+        if (running.get()) {
+            throw new IllegalStateException("Pause or stop execution before editing registers.");
+        }
         String bank = str(params.get("bank"), "gpr");
         int id = numInt(params.get("id"), 0);
         String rawVal = str(params.get("value"), "0").trim();
 
         synchronized (Globals.memoryAndRegistersLock) {
             if ("gpr".equals(bank)) {
-                int v = Binary.stringToInt(rawVal);
+                if (id < 0 || id > 34) {
+                    throw new IllegalArgumentException("Invalid GPR register id: " + id);
+                }
+                int v = parseInt32(rawVal);
                 if (id == 32) {
                     RegisterFile.setProgramCounter(v);
                 } else if (id == 33) {
@@ -1051,17 +1350,26 @@ public class MarsBridge {
                     RegisterFile.updateRegister(id, v);
                 }
             } else if ("cp0".equals(bank)) {
-                int v = Binary.stringToInt(rawVal);
+                if (!isValidCp0Register(id)) {
+                    throw new IllegalArgumentException("Invalid CP0 register id: " + id);
+                }
+                int v = parseInt32(rawVal);
                 Coprocessor0.updateRegister(id, v);
             } else if ("cp1_float".equals(bank)) {
+                if (id < 0 || id >= 32) {
+                    throw new IllegalArgumentException("Invalid CP1 float register id: " + id);
+                }
                 if (rawVal.startsWith("0x") || rawVal.startsWith("0X")) {
-                    int bits = Binary.stringToInt(rawVal);
+                    int bits = Integer.parseUnsignedInt(rawVal.substring(2), 16);
                     Coprocessor1.updateRegister(id, bits);
                 } else {
                     float f = Float.parseFloat(rawVal);
                     Coprocessor1.setRegisterToFloat(id, f);
                 }
             } else if ("cp1_double".equals(bank)) {
+                if (id < 0 || id >= 32 || (id % 2) != 0) {
+                    throw new IllegalArgumentException("Invalid CP1 double register id: " + id);
+                }
                 if (rawVal.startsWith("0x") || rawVal.startsWith("0X")) {
                     long bits = Long.parseUnsignedLong(rawVal.substring(2), 16);
                     Coprocessor1.setRegisterPairToLong(id, bits);
@@ -1070,9 +1378,15 @@ public class MarsBridge {
                     Coprocessor1.setRegisterPairToDouble(id, d);
                 }
             } else if ("cp1_flag".equals(bank)) {
+                int flagCount = Coprocessor1.getConditionFlagCount();
+                if (id < 0 || id >= flagCount) {
+                    throw new IllegalArgumentException("Invalid CP1 condition flag id: " + id);
+                }
                 boolean set = "true".equalsIgnoreCase(rawVal) || "1".equals(rawVal);
                 if (set) Coprocessor1.setConditionFlag(id);
                 else Coprocessor1.clearConditionFlag(id);
+            } else {
+                throw new IllegalArgumentException("Unknown register bank: " + bank);
             }
         }
         snapshotRegistersBaseline();
@@ -1162,19 +1476,20 @@ public class MarsBridge {
 
     private Map<String, Object> handleGetHelpHtml(String filename) throws Exception {
         String resourcePath = filename.equals("MARSlicense.txt") ? "/MARSlicense.txt" : (Globals.helpPath + filename);
-        InputStream is = MarsBridge.class.getResourceAsStream(resourcePath);
-        if (is == null) {
+        InputStream rawIs = MarsBridge.class.getResourceAsStream(resourcePath);
+        if (rawIs == null) {
             throw new FileNotFoundException("Help resource not found: " + resourcePath);
         }
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = is.read(buf)) != -1) {
-            baos.write(buf, 0, n);
+        try (InputStream is = rawIs) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                baos.write(buf, 0, n);
+            }
+            String text = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            return mapOf("filename", filename, "content", text);
         }
-        is.close();
-        String text = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-        return mapOf("filename", filename, "content", text);
     }
 
     // -------------------------------------------------------------------------
@@ -1190,7 +1505,6 @@ public class MarsBridge {
         for (int i = 0; i < machineList.size(); i++) {
             ProgramStatement ps = (ProgramStatement) machineList.get(i);
             int addr = ps.getAddress();
-            // Check if self-modifying code changed the statement in memory
             ProgramStatement live = ps;
             try {
                 ProgramStatement memPs = Globals.memory.getStatementNoNotify(addr);
@@ -1213,9 +1527,7 @@ public class MarsBridge {
 
     private List<Map<String, Object>> buildLabelsList() {
         List<Map<String, Object>> list = new ArrayList<Map<String, Object>>();
-        // Global symbol table
         addSymbolTableEntries(list, Globals.symbolTable, "global");
-        // Local symbol tables for all assembled files
         if (lastProgramsToAssemble != null) {
             for (int i = 0; i < lastProgramsToAssemble.size(); i++) {
                 MIPSprogram p = (MIPSprogram) lastProgramsToAssemble.get(i);
@@ -1248,7 +1560,7 @@ public class MarsBridge {
         List<Integer> changedCp1,
         Integer writtenDataAddr
     ) {
-        return buildFullExecutionState(changedGpr, changedCp0, changedCp1, writtenDataAddr, Simulator.inDelaySlot());
+        return buildFullExecutionState(changedGpr, changedCp0, changedCp1, writtenDataAddr, Simulator.inDelaySlot(), running.get());
     }
 
     private Map<String, Object> buildFullExecutionState(
@@ -1256,11 +1568,12 @@ public class MarsBridge {
         List<Integer> changedCp0,
         List<Integer> changedCp1,
         Integer writtenDataAddr,
-        boolean inDelaySlot
+        boolean inDelaySlot,
+        boolean stateRunning
     ) {
         Map<String, Object> state = new LinkedHashMap<String, Object>();
         state.put("assembled", assembled);
-        state.put("running", running.get());
+        state.put("running", stateRunning);
         state.put("started", started);
         state.put("reset", resetState);
         state.put("pc", RegisterFile.getProgramCounter());
@@ -1396,17 +1709,59 @@ public class MarsBridge {
     // -------------------------------------------------------------------------
 
     private final class ToolTelemetry implements Observer {
+        private static final int MMIO_DISPLAY_MAX_CHARS = 65536;
+
         private final ThreadLocal<Boolean> suppressObserver = new ThreadLocal<Boolean>() {
             protected Boolean initialValue() { return Boolean.FALSE; }
         };
+        private volatile boolean suppressTelemetry = false;
+        private volatile boolean textSegmentDirty = false;
 
         void setSuppressObserver(boolean suppress) {
             suppressObserver.set(suppress ? Boolean.TRUE : Boolean.FALSE);
         }
 
+        void setSuppressTelemetry(boolean suppress) {
+            suppressTelemetry = suppress;
+        }
+
+        void clearTextSegmentDirty() {
+            textSegmentDirty = false;
+        }
+
+        boolean consumeTextSegmentDirty() {
+            boolean dirty = textSegmentDirty;
+            textSegmentDirty = false;
+            return dirty;
+        }
+
         private boolean areExternalInterruptsEnabled() {
             int st = Coprocessor0.getValue(Coprocessor0.STATUS);
             return (st & 1) == 1 && (st & 2) == 0;
+        }
+
+        private void withoutBackStepper(Runnable action) {
+            BackStepper bs = (Globals.program != null) ? Globals.program.getBackStepper() : null;
+            boolean prevEnabled = (bs != null) && bs.enabled();
+            if (bs != null && prevEnabled) {
+                bs.setEnabled(false);
+            }
+            try {
+                action.run();
+            } finally {
+                if (bs != null && prevEnabled) {
+                    bs.setEnabled(true);
+                }
+            }
+        }
+
+        private int readRawWordQuiet(int addr) {
+            try {
+                Integer w = Globals.memory.getRawWordOrNull(addr);
+                return w != null ? w.intValue() : 0;
+            } catch (AddressErrorException ignored) {
+                return 0;
+            }
         }
 
         // Instruction classification sets matching MIPS ISA
@@ -1432,7 +1787,6 @@ public class MarsBridge {
         long totalInstructions = 0;
         long countR = 0, countI = 0, countJ = 0;
         long catAlu = 0, catJump = 0, catBranch = 0, catMemory = 0, catOther = 0;
-        int lastInstAddr = -1;
 
         // Keyboard & Display MMIO
         volatile boolean mmioDisplayEnabled = false;
@@ -1484,50 +1838,91 @@ public class MarsBridge {
         }
 
         void reattachAfterMemoryReset() {
-            try {
-                Globals.memory.deleteObserver(this);
-            } catch (Throwable ignored) {}
-            try {
-                Globals.memory.addObserver(this);
-            } catch (Throwable ignored) {}
             if (mmioDisplayEnabled) {
                 initTransmitterReady();
             }
         }
 
-        synchronized void reset() {
-            totalInstructions = 0;
-            countR = countI = countJ = 0;
-            catAlu = catJump = catBranch = catMemory = catOther = 0;
-            lastInstAddr = -1;
+        void clearMmioDisplay() {
+            synchronized (this) {
+                mmioDisplayOutput.setLength(0);
+            }
+        }
 
-            mmioDisplayOutput.setLength(0);
-            mmioKeyboardActive = false;
-            if (mmioDisplayEnabled) {
+        void reset() {
+            reset("all");
+        }
+
+        void reset(String scope) {
+            String s = (scope == null || scope.isEmpty()) ? "all" : scope;
+            boolean needTxInit = false;
+            synchronized (this) {
+                if ("all".equals(s) || "stats".equals(s)) {
+                    totalInstructions = 0;
+                    countR = countI = countJ = 0;
+                    catAlu = catJump = catBranch = catMemory = catOther = 0;
+                }
+                if ("all".equals(s) || "mmio".equals(s)) {
+                    mmioDisplayOutput.setLength(0);
+                    mmioKeyboardActive = false;
+                    if (mmioDisplayEnabled) {
+                        needTxInit = true;
+                    }
+                }
+                if ("all".equals(s) || "digitalLab".equals(s)) {
+                    sevenSegLeft = 0;
+                    sevenSegRight = 0;
+                    hexKeyScanMask = 0;
+                    hexKeyInterruptEnabled = false;
+                    counterInterruptEnabled = false;
+                    counterCountdown = 30;
+                    lastPressedKeyCode = 0;
+                }
+                if ("all".equals(s) || "cache".equals(s)) {
+                    resetCacheArrays();
+                }
+                if ("all".equals(s) || "memVis".equals(s)) {
+                    Arrays.fill(memVisCounts, 0);
+                }
+                if ("all".equals(s) || "bitmap".equals(s)) {
+                    bitmapDirty = true;
+                }
+                if ("all".equals(s)) {
+                    textSegmentDirty = false;
+                }
+            }
+            if (needTxInit) {
                 initTransmitterReady();
             }
+        }
 
-            sevenSegLeft = 0;
-            sevenSegRight = 0;
-            hexKeyScanMask = 0;
-            hexKeyInterruptEnabled = false;
-            counterInterruptEnabled = false;
-            counterCountdown = 30;
-            lastPressedKeyCode = 0;
-
-            resetCacheArrays();
-            Arrays.fill(memVisCounts, 0);
-            bitmapDirty = true;
+        private void runToolMemoryOp(final Runnable op) {
+            if (running.get()) {
+                toolIoExecutor.submit(op);
+            } else {
+                op.run();
+            }
         }
 
         private void initTransmitterReady() {
-            setSuppressObserver(true);
-            try {
-                Globals.memory.setRawWord(Memory.memoryMapBaseAddress + 8, 1);
-            } catch (AddressErrorException ignored) {
-            } finally {
-                setSuppressObserver(false);
-            }
+            runToolMemoryOp(new Runnable() {
+                public void run() {
+                    synchronized (Globals.memoryAndRegistersLock) {
+                        setSuppressObserver(true);
+                        try {
+                            withoutBackStepper(new Runnable() {
+                                public void run() {
+                                    try {
+                                        Globals.memory.setRawWord(Memory.memoryMapBaseAddress + 8, 1);
+                                    } catch (AddressErrorException ignored) {}
+                                }
+                            });
+                        } finally {
+                            setSuppressObserver(false);
+                        }
+                    }
+                }
+            });
         }
 
         private void resetCacheArrays() {
@@ -1540,81 +1935,124 @@ public class MarsBridge {
             cacheLru = new long[Math.max(1, cacheNumBlocks)];
         }
 
-        synchronized Map<String, Object> configure(Map<String, Object> params) {
-            if (params.containsKey("statsEnabled")) statsEnabled = bool(params.get("statsEnabled"), statsEnabled);
-            if (params.containsKey("mmioDisplayEnabled")) {
-                mmioDisplayEnabled = bool(params.get("mmioDisplayEnabled"), mmioDisplayEnabled);
-                if (mmioDisplayEnabled) initTransmitterReady();
+        Map<String, Object> configure(Map<String, Object> params) {
+            boolean needTxInit = false;
+            synchronized (this) {
+                if (params.containsKey("statsEnabled")) {
+                    statsEnabled = bool(params.get("statsEnabled"), statsEnabled);
+                }
+                if (params.containsKey("mmioDisplayEnabled")) {
+                    mmioDisplayEnabled = bool(params.get("mmioDisplayEnabled"), mmioDisplayEnabled);
+                    if (mmioDisplayEnabled) {
+                        needTxInit = true;
+                    } else {
+                        mmioKeyboardActive = false;
+                    }
+                }
+                if (params.containsKey("digitalLabEnabled")) {
+                    digitalLabEnabled = bool(params.get("digitalLabEnabled"), digitalLabEnabled);
+                }
+                if (params.containsKey("bitmapEnabled")) {
+                    boolean newBitmapEnabled = bool(params.get("bitmapEnabled"), bitmapEnabled);
+                    if (newBitmapEnabled != bitmapEnabled) {
+                        bitmapEnabled = newBitmapEnabled;
+                        bitmapDirty = true;
+                    }
+                }
+                if (params.containsKey("bitmapBase")) {
+                    int newBase = numInt(params.get("bitmapBase"), bitmapBase);
+                    if (newBase != bitmapBase) {
+                        bitmapBase = newBase;
+                        bitmapDirty = true;
+                    }
+                }
+                if (params.containsKey("bitmapWords")) {
+                    int newWords = Math.max(1, Math.min(262144, numInt(params.get("bitmapWords"), bitmapWords)));
+                    if (newWords != bitmapWords) {
+                        bitmapWords = newWords;
+                        bitmapDirty = true;
+                    }
+                }
+                if (params.containsKey("cacheEnabled")) {
+                    cacheEnabled = bool(params.get("cacheEnabled"), cacheEnabled);
+                }
+                int newCachePlacement = params.containsKey("cachePlacement")
+                    ? numInt(params.get("cachePlacement"), cachePlacement) : cachePlacement;
+                int newCacheReplacement = params.containsKey("cacheReplacement")
+                    ? numInt(params.get("cacheReplacement"), cacheReplacement) : cacheReplacement;
+                int newCacheSetSize = params.containsKey("cacheSetSize")
+                    ? Math.max(1, numInt(params.get("cacheSetSize"), cacheSetSize)) : cacheSetSize;
+                int newCacheNumBlocks = params.containsKey("cacheNumBlocks")
+                    ? Math.max(1, Math.min(256, numInt(params.get("cacheNumBlocks"), cacheNumBlocks))) : cacheNumBlocks;
+                int newCacheBlockSizeWords = params.containsKey("cacheBlockSizeWords")
+                    ? Math.max(1, Math.min(64, numInt(params.get("cacheBlockSizeWords"), cacheBlockSizeWords))) : cacheBlockSizeWords;
+                if (newCachePlacement != cachePlacement
+                    || newCacheReplacement != cacheReplacement
+                    || newCacheSetSize != cacheSetSize
+                    || newCacheNumBlocks != cacheNumBlocks
+                    || newCacheBlockSizeWords != cacheBlockSizeWords) {
+                    cachePlacement = newCachePlacement;
+                    cacheReplacement = newCacheReplacement;
+                    cacheSetSize = newCacheSetSize;
+                    cacheNumBlocks = newCacheNumBlocks;
+                    cacheBlockSizeWords = newCacheBlockSizeWords;
+                    resetCacheArrays();
+                }
+
+                if (params.containsKey("memVisEnabled")) {
+                    memVisEnabled = bool(params.get("memVisEnabled"), memVisEnabled);
+                }
+                int newMemVisBase = params.containsKey("memVisBase")
+                    ? numInt(params.get("memVisBase"), memVisBase) : memVisBase;
+                int newMemVisWords = params.containsKey("memVisWords")
+                    ? Math.max(16, Math.min(4096, numInt(params.get("memVisWords"), memVisWords))) : memVisWords;
+                if (newMemVisWords != memVisWords) {
+                    memVisBase = newMemVisBase;
+                    memVisWords = newMemVisWords;
+                    memVisCounts = new int[memVisWords];
+                } else if (newMemVisBase != memVisBase) {
+                    memVisBase = newMemVisBase;
+                    Arrays.fill(memVisCounts, 0);
+                }
             }
-            if (params.containsKey("digitalLabEnabled")) {
-                digitalLabEnabled = bool(params.get("digitalLabEnabled"), digitalLabEnabled);
-            }
-            if (params.containsKey("bitmapEnabled")) {
-                bitmapEnabled = bool(params.get("bitmapEnabled"), bitmapEnabled);
-                bitmapDirty = true;
-            }
-            if (params.containsKey("bitmapBase")) {
-                bitmapBase = numInt(params.get("bitmapBase"), bitmapBase);
-                bitmapDirty = true;
-            }
-            if (params.containsKey("bitmapWords")) {
-                bitmapWords = Math.max(1, Math.min(262144, numInt(params.get("bitmapWords"), bitmapWords)));
-                bitmapDirty = true;
-            }
-            if (params.containsKey("cacheEnabled")) {
-                cacheEnabled = bool(params.get("cacheEnabled"), cacheEnabled);
-            }
-            if (params.containsKey("cachePlacement") || params.containsKey("cacheReplacement")
-                || params.containsKey("cacheSetSize") || params.containsKey("cacheNumBlocks")
-                || params.containsKey("cacheBlockSizeWords")) {
-                cachePlacement = numInt(params.get("cachePlacement"), cachePlacement);
-                cacheReplacement = numInt(params.get("cacheReplacement"), cacheReplacement);
-                cacheSetSize = Math.max(1, numInt(params.get("cacheSetSize"), cacheSetSize));
-                cacheNumBlocks = Math.max(1, Math.min(256, numInt(params.get("cacheNumBlocks"), cacheNumBlocks)));
-                cacheBlockSizeWords = Math.max(1, Math.min(64, numInt(params.get("cacheBlockSizeWords"), cacheBlockSizeWords)));
-                resetCacheArrays();
-            }
-            if (params.containsKey("memVisEnabled")) {
-                memVisEnabled = bool(params.get("memVisEnabled"), memVisEnabled);
-            }
-            if (params.containsKey("memVisBase")) {
-                memVisBase = numInt(params.get("memVisBase"), memVisBase);
-                Arrays.fill(memVisCounts, 0);
-            }
-            if (params.containsKey("memVisWords")) {
-                memVisWords = Math.max(16, Math.min(4096, numInt(params.get("memVisWords"), memVisWords)));
-                memVisCounts = new int[memVisWords];
+            if (needTxInit) {
+                initTransmitterReady();
             }
             return buildSnapshot(params);
         }
 
         public void update(Observable o, Object arg) {
-            if (Boolean.TRUE.equals(suppressObserver.get())) return;
+            if (Boolean.TRUE.equals(suppressObserver.get()) || suppressTelemetry) return;
             if (!(arg instanceof MemoryAccessNotice)) return;
             MemoryAccessNotice notice = (MemoryAccessNotice) arg;
+            if (!notice.accessIsFromMIPS()) return;
+
             int addr = notice.getAddress();
             int accessType = notice.getAccessType();
 
-            if (accessType == AccessNotice.WRITE && !Memory.inTextSegment(addr) && !Memory.inKernelTextSegment(addr)) {
-                lastWrittenDataAddr = addr;
+            if (accessType == AccessNotice.WRITE) {
+                if (Memory.inTextSegment(addr) || Memory.inKernelTextSegment(addr)) {
+                    textSegmentDirty = true;
+                } else {
+                    lastWrittenDataAddr = addr;
+                }
             }
 
             // Instruction fetch in text segment
             if (accessType == AccessNotice.READ && (Memory.inTextSegment(addr) || Memory.inKernelTextSegment(addr))) {
                 if (Memory.inTextSegment(addr)) {
-                    if (addr != lastInstAddr) {
-                        lastInstAddr = addr;
+                    synchronized (this) {
                         if (statsEnabled) {
                             recordInstruction(addr);
                         }
-                    }
-                    if (digitalLabEnabled && counterInterruptEnabled) {
-                        if (counterCountdown > 0) {
-                            counterCountdown--;
-                        } else {
-                            counterCountdown = 30;
-                            if (areExternalInterruptsEnabled()) {
-                                Simulator.externalInterruptingDevice = 0x00000100;
+                        if (digitalLabEnabled && counterInterruptEnabled) {
+                            if (counterCountdown > 0) {
+                                counterCountdown--;
+                            } else {
+                                counterCountdown = 30;
+                                if (areExternalInterruptsEnabled()) {
+                                    Simulator.externalInterruptingDevice = 0x00000100;
+                                }
                             }
                         }
                     }
@@ -1624,16 +2062,21 @@ public class MarsBridge {
 
             // Keyboard MMIO: reading Receiver Data (0xFFFF0004) clears Receiver Control ready bit 0
             if ((mmioDisplayEnabled || mmioKeyboardActive) && accessType == AccessNotice.READ) {
-                int rxCtrl = Memory.memoryMapBaseAddress;
-                int rxData = Memory.memoryMapBaseAddress + 4;
+                final int rxCtrl = Memory.memoryMapBaseAddress;
+                final int rxData = Memory.memoryMapBaseAddress + 4;
                 if (addr == rxData) {
                     setSuppressObserver(true);
                     try {
-                        int ctrl = Globals.memory.getWordNoNotify(rxCtrl);
-                        if ((ctrl & 1) != 0) {
-                            Globals.memory.setRawWord(rxCtrl, ctrl & ~1);
-                        }
-                    } catch (AddressErrorException ignored) {
+                        withoutBackStepper(new Runnable() {
+                            public void run() {
+                                try {
+                                    int ctrl = Globals.memory.getWordNoNotify(rxCtrl);
+                                    if ((ctrl & 1) != 0) {
+                                        Globals.memory.setRawWord(rxCtrl, ctrl & ~1);
+                                    }
+                                } catch (AddressErrorException ignored) {}
+                            }
+                        });
                     } finally {
                         setSuppressObserver(false);
                     }
@@ -1642,8 +2085,8 @@ public class MarsBridge {
 
             // Display MMIO writes
             if (mmioDisplayEnabled && accessType == AccessNotice.WRITE) {
-                int txData = Memory.memoryMapBaseAddress + 12;
-                int txCtrl = Memory.memoryMapBaseAddress + 8;
+                final int txData = Memory.memoryMapBaseAddress + 12;
+                final int txCtrl = Memory.memoryMapBaseAddress + 8;
                 if (addr == txData) {
                     int val = notice.getValue();
                     char ch = (char) (val & 0xFF);
@@ -1652,16 +2095,24 @@ public class MarsBridge {
                             mmioDisplayOutput.setLength(0);
                         } else {
                             mmioDisplayOutput.append(ch);
+                            if (mmioDisplayOutput.length() > MMIO_DISPLAY_MAX_CHARS) {
+                                mmioDisplayOutput.delete(0, mmioDisplayOutput.length() - MMIO_DISPLAY_MAX_CHARS);
+                            }
                         }
                     }
                     setSuppressObserver(true);
                     try {
-                        int ctrl = Globals.memory.getWordNoNotify(txCtrl);
-                        Globals.memory.setRawWord(txCtrl, ctrl | 1);
-                        if ((ctrl & 2) != 0 && areExternalInterruptsEnabled()) {
-                            Simulator.externalInterruptingDevice = Exceptions.EXTERNAL_INTERRUPT_DISPLAY;
-                        }
-                    } catch (AddressErrorException ignored) {
+                        withoutBackStepper(new Runnable() {
+                            public void run() {
+                                try {
+                                    int ctrl = Globals.memory.getWordNoNotify(txCtrl);
+                                    Globals.memory.setRawWord(txCtrl, ctrl | 1);
+                                    if ((ctrl & 2) != 0 && areExternalInterruptsEnabled()) {
+                                        Simulator.externalInterruptingDevice = Exceptions.EXTERNAL_INTERRUPT_DISPLAY;
+                                    }
+                                } catch (AddressErrorException ignored) {}
+                            }
+                        });
                     } finally {
                         setSuppressObserver(false);
                     }
@@ -1673,41 +2124,51 @@ public class MarsBridge {
                 }
             }
 
-            if (digitalLabEnabled && accessType == AccessNotice.WRITE) {
-                int base = Memory.memoryMapBaseAddress;
-                int val = notice.getValue() & 0xFF;
-                if (addr == base + 0x10) {
-                    sevenSegRight = val;
-                } else if (addr == base + 0x11) {
-                    sevenSegLeft = val;
-                } else if (addr == base + 0x12) {
-                    hexKeyScanMask = val & 0x0F;
-                    hexKeyInterruptEnabled = (val & 0x80) != 0;
-                    updateDigitalLabKeyOut();
-                } else if (addr == base + 0x13) {
-                    counterInterruptEnabled = (val != 0);
-                    if (counterInterruptEnabled) counterCountdown = 30;
+            boolean needDigitalLabKeyUpdate = false;
+            synchronized (this) {
+                if (digitalLabEnabled && accessType == AccessNotice.WRITE) {
+                    int base = Memory.memoryMapBaseAddress;
+                    int val = notice.getValue() & 0xFF;
+                    if (addr == base + 0x10) {
+                        sevenSegRight = val;
+                    } else if (addr == base + 0x11) {
+                        sevenSegLeft = val;
+                    } else if (addr == base + 0x12) {
+                        hexKeyScanMask = val & 0x0F;
+                        hexKeyInterruptEnabled = (val & 0x80) != 0;
+                        needDigitalLabKeyUpdate = true;
+                    } else if (addr == base + 0x13) {
+                        counterInterruptEnabled = (val != 0);
+                        if (counterInterruptEnabled) counterCountdown = 30;
+                    }
+                }
+
+                if (bitmapEnabled && accessType == AccessNotice.WRITE) {
+                    long offset = (addr & 0xFFFFFFFFL) - (bitmapBase & 0xFFFFFFFFL);
+                    if (offset >= 0 && offset < (long) bitmapWords * 4L) {
+                        bitmapDirty = true;
+                    }
+                }
+
+                boolean isUserDataOrStack = Memory.inDataSegment(addr)
+                    || (addr > Memory.stackLimitAddress && addr <= Memory.stackBaseAddress);
+                if (cacheEnabled && isUserDataOrStack) {
+                    recordCacheAccess(addr);
+                }
+
+                if (memVisEnabled && !Memory.inTextSegment(addr) && !Memory.inKernelTextSegment(addr)) {
+                    long byteOffset = (addr & 0xFFFFFFFFL) - (memVisBase & 0xFFFFFFFFL);
+                    if (byteOffset >= 0) {
+                        long idx = byteOffset >> 2;
+                        if (idx < memVisCounts.length) {
+                            memVisCounts[(int) idx]++;
+                        }
+                    }
                 }
             }
 
-            if (bitmapEnabled && accessType == AccessNotice.WRITE) {
-                long offset = ((long) addr - (long) bitmapBase);
-                if (offset >= 0 && offset < (long) bitmapWords * 4L) {
-                    bitmapDirty = true;
-                }
-            }
-
-            boolean isUserDataOrStack = Memory.inDataSegment(addr)
-                || (addr > Memory.stackLimitAddress && addr <= Memory.stackBaseAddress);
-            if (cacheEnabled && isUserDataOrStack) {
-                recordCacheAccess(addr);
-            }
-
-            if (memVisEnabled && !Memory.inTextSegment(addr) && !Memory.inKernelTextSegment(addr)) {
-                long idx = (((long) addr - (long) memVisBase) >> 2);
-                if (idx >= 0 && idx < memVisCounts.length) {
-                    memVisCounts[(int) idx]++;
-                }
+            if (needDigitalLabKeyUpdate) {
+                updateDigitalLabKeyOut();
             }
         }
 
@@ -1767,7 +2228,7 @@ public class MarsBridge {
             } catch (AddressErrorException ignored) {}
         }
 
-        private synchronized void recordCacheAccess(int addr) {
+        private void recordCacheAccess(int addr) {
             cacheAccesses++;
             cacheClock++;
             long blockBytes = (long) cacheBlockSizeWords * 4L;
@@ -1811,24 +2272,33 @@ public class MarsBridge {
             cacheLru[victim] = cacheClock;
         }
 
-        void injectKeyboardChar(int charCode) {
+        void injectKeyboardChar(final int charCode) {
             mmioKeyboardActive = true;
-            int rxCtrl = Memory.memoryMapBaseAddress;
-            int rxData = Memory.memoryMapBaseAddress + 4;
-            synchronized (Globals.memoryAndRegistersLock) {
-                setSuppressObserver(true);
-                try {
-                    Globals.memory.setRawWord(rxData, charCode & 0xFF);
-                    int ctrl = Globals.memory.getWordNoNotify(rxCtrl);
-                    Globals.memory.setRawWord(rxCtrl, ctrl | 1);
-                    if ((ctrl & 2) != 0 && areExternalInterruptsEnabled()) {
-                        Simulator.externalInterruptingDevice = Exceptions.EXTERNAL_INTERRUPT_KEYBOARD;
+            final int rxCtrl = Memory.memoryMapBaseAddress;
+            final int rxData = Memory.memoryMapBaseAddress + 4;
+            runToolMemoryOp(new Runnable() {
+                public void run() {
+                    synchronized (Globals.memoryAndRegistersLock) {
+                        setSuppressObserver(true);
+                        try {
+                            withoutBackStepper(new Runnable() {
+                                public void run() {
+                                    try {
+                                        Globals.memory.setRawWord(rxData, charCode & 0xFF);
+                                        int ctrl = Globals.memory.getWordNoNotify(rxCtrl);
+                                        Globals.memory.setRawWord(rxCtrl, ctrl | 1);
+                                        if ((ctrl & 2) != 0 && areExternalInterruptsEnabled()) {
+                                            Simulator.externalInterruptingDevice = Exceptions.EXTERNAL_INTERRUPT_KEYBOARD;
+                                        }
+                                    } catch (AddressErrorException ignored) {}
+                                }
+                            });
+                        } finally {
+                            setSuppressObserver(false);
+                        }
                     }
-                } catch (AddressErrorException ignored) {
-                } finally {
-                    setSuppressObserver(false);
                 }
-            }
+            });
         }
 
         void pressDigitalLabKey(int keyIndex) {
@@ -1848,58 +2318,97 @@ public class MarsBridge {
         }
 
         private void updateDigitalLabKeyOut() {
-            int outAddr = Memory.memoryMapBaseAddress + 0x14;
+            final int outAddr = Memory.memoryMapBaseAddress + 0x14;
             int rowMask = hexKeyScanMask & 0x0F;
-            int val = (rowMask != 0 && (lastPressedKeyCode & rowMask) != 0) ? lastPressedKeyCode : 0;
-            synchronized (Globals.memoryAndRegistersLock) {
-                setSuppressObserver(true);
-                try {
-                    Globals.memory.setByte(outAddr, val);
-                } catch (AddressErrorException ignored) {
-                } finally {
-                    setSuppressObserver(false);
+            final int val = (rowMask != 0 && (lastPressedKeyCode & rowMask) != 0) ? lastPressedKeyCode : 0;
+            runToolMemoryOp(new Runnable() {
+                public void run() {
+                    synchronized (Globals.memoryAndRegistersLock) {
+                        setSuppressObserver(true);
+                        try {
+                            withoutBackStepper(new Runnable() {
+                                public void run() {
+                                    try {
+                                        Globals.memory.setByte(outAddr, val);
+                                    } catch (AddressErrorException ignored) {}
+                                }
+                            });
+                        } finally {
+                            setSuppressObserver(false);
+                        }
+                    }
                 }
+            });
+        }
+
+        Map<String, Object> buildCompactStats() {
+            int rxCtrl = readRawWordQuiet(Memory.memoryMapBaseAddress);
+            int txCtrl = readRawWordQuiet(Memory.memoryMapBaseAddress + 8);
+            synchronized (this) {
+                Map<String, Object> m = new LinkedHashMap<String, Object>();
+                m.put("totalInstructions", totalInstructions);
+                m.put("countR", countR);
+                m.put("countI", countI);
+                m.put("countJ", countJ);
+                m.put("catAlu", catAlu);
+                m.put("catJump", catJump);
+                m.put("catBranch", catBranch);
+                m.put("catMemory", catMemory);
+                m.put("catOther", catOther);
+                m.put("cacheAccesses", cacheAccesses);
+                m.put("cacheHits", cacheHits);
+                m.put("cacheMisses", cacheMisses);
+                m.put("sevenSegLeft", sevenSegLeft);
+                m.put("sevenSegRight", sevenSegRight);
+                m.put("mmioRxCtrl", rxCtrl);
+                m.put("mmioTxCtrl", txCtrl);
+                return m;
             }
         }
 
-        synchronized Map<String, Object> buildCompactStats() {
-            Map<String, Object> m = new LinkedHashMap<String, Object>();
-            m.put("totalInstructions", totalInstructions);
-            m.put("countR", countR);
-            m.put("countI", countI);
-            m.put("countJ", countJ);
-            m.put("catAlu", catAlu);
-            m.put("catJump", catJump);
-            m.put("catBranch", catBranch);
-            m.put("catMemory", catMemory);
-            m.put("catOther", catOther);
-            m.put("cacheAccesses", cacheAccesses);
-            m.put("cacheHits", cacheHits);
-            m.put("cacheMisses", cacheMisses);
-            m.put("sevenSegLeft", sevenSegLeft);
-            m.put("sevenSegRight", sevenSegRight);
-            m.put("mmioDisplayText", mmioDisplayOutput.toString());
-            return m;
-        }
-
-        synchronized Map<String, Object> buildSnapshot(Map<String, Object> params) {
+        Map<String, Object> buildSnapshot(Map<String, Object> params) {
             Map<String, Object> m = buildCompactStats();
-            if (bool(params.get("includeBitmap"), bitmapEnabled)) {
+            boolean includeBitmap;
+            boolean includeMemVis;
+            int bBase;
+            int bWords;
+            String mmioText;
+            int mvBase;
+            int[] mvCounts = null;
+
+            synchronized (this) {
+                mmioText = mmioDisplayOutput.toString();
+                includeBitmap = bool(params.get("includeBitmap"), bitmapEnabled);
+                bBase = numInt(params.get("bitmapBase"), bitmapBase);
+                bWords = Math.max(1, Math.min(262144, numInt(params.get("bitmapWords"), bitmapWords)));
+                includeMemVis = bool(params.get("includeMemVis"), memVisEnabled);
+                mvBase = memVisBase;
+                if (includeMemVis) {
+                    mvCounts = Arrays.copyOf(memVisCounts, memVisCounts.length);
+                }
+            }
+
+            m.put("mmioDisplayText", mmioText);
+
+            if (includeBitmap) {
                 boolean onlyIfDirty = bool(params.get("onlyIfDirty"), false);
                 if (onlyIfDirty && !bitmapDirty) {
                     m.put("bitmapUnchanged", true);
                 } else {
-                    int base = numInt(params.get("bitmapBase"), bitmapBase);
-                    int words = Math.max(1, Math.min(262144, numInt(params.get("bitmapWords"), bitmapWords)));
+                    bitmapDirty = false;
                     String fmt = str(params.get("bitmapFormat"), "int_array");
+                    long baseUnsigned = bBase & 0xFFFFFFFFL;
                     if ("rgba_base64".equals(fmt)) {
-                        byte[] rgba = new byte[words * 4];
-                        for (int i = 0; i < words; i++) {
+                        byte[] rgba = new byte[bWords * 4];
+                        for (int i = 0; i < bWords; i++) {
                             int px = 0;
-                            try {
-                                Integer w = Globals.memory.getRawWordOrNull(base + i * 4);
-                                if (w != null) px = w.intValue();
-                            } catch (AddressErrorException ignored) {}
+                            long addrLong = baseUnsigned + (long) i * 4L;
+                            if (addrLong <= 0xFFFFFFFFL) {
+                                try {
+                                    Integer w = Globals.memory.getRawWordOrNull((int) addrLong);
+                                    if (w != null) px = w.intValue();
+                                } catch (AddressErrorException ignored) {}
+                            }
                             int off = i << 2;
                             rgba[off] = (byte) ((px >> 16) & 0xFF);
                             rgba[off + 1] = (byte) ((px >> 8) & 0xFF);
@@ -1907,25 +2416,30 @@ public class MarsBridge {
                             rgba[off + 3] = (byte) 0xFF;
                         }
                         m.put("bitmapBase64", Base64.getEncoder().encodeToString(rgba));
-                        m.put("bitmapWordCount", words);
+                        m.put("bitmapWordCount", bWords);
                     } else {
-                        int[] pixels = new int[words];
-                        for (int i = 0; i < words; i++) {
-                            try {
-                                Integer w = Globals.memory.getRawWordOrNull(base + i * 4);
-                                pixels[i] = w != null ? w.intValue() : 0;
-                            } catch (AddressErrorException ignored) {
+                        int[] pixels = new int[bWords];
+                        for (int i = 0; i < bWords; i++) {
+                            long addrLong = baseUnsigned + (long) i * 4L;
+                            if (addrLong <= 0xFFFFFFFFL) {
+                                try {
+                                    Integer w = Globals.memory.getRawWordOrNull((int) addrLong);
+                                    pixels[i] = w != null ? w.intValue() : 0;
+                                } catch (AddressErrorException ignored) {
+                                    pixels[i] = 0;
+                                }
+                            } else {
                                 pixels[i] = 0;
                             }
                         }
                         m.put("bitmapPixels", pixels);
                     }
-                    bitmapDirty = false;
                 }
             }
-            if (bool(params.get("includeMemVis"), memVisEnabled)) {
-                m.put("memVisBase", memVisBase);
-                m.put("memVisCounts", Arrays.copyOf(memVisCounts, memVisCounts.length));
+
+            if (includeMemVis) {
+                m.put("memVisBase", mvBase);
+                m.put("memVisCounts", mvCounts);
             }
             return m;
         }
@@ -1956,7 +2470,7 @@ public class MarsBridge {
     private static int numInt(Object o, int def) {
         if (o instanceof Number) return ((Number) o).intValue();
         if (o instanceof String) {
-            try { return Binary.stringToInt(((String) o).trim()); } catch (Exception ignored) {}
+            try { return parseInt32((String) o); } catch (Exception ignored) {}
         }
         return def;
     }

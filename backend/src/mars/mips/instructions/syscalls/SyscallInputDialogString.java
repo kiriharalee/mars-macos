@@ -22,6 +22,8 @@ public class SyscallInputDialogString extends AbstractSyscall {
                 RegisterFile.updateRegister(5, -2);
             } else if (inputString.length() == 0) {
                 RegisterFile.updateRegister(5, -3);
+            } else if (maxLength <= 0) {
+                RegisterFile.updateRegister(5, -4);
             } else {
                 for (int index = 0; (index < inputString.length()) && (index < maxLength - 1); index++) {
                     Globals.memory.setByte(byteAddress + index, inputString.charAt(index));

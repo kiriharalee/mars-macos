@@ -83,7 +83,8 @@ public final class JsonCodec {
 
     private static void writeString(StringBuilder sb, String s) {
         sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
             char c = s.charAt(i);
             switch (c) {
                 case '"':  sb.append("\\\""); break;
@@ -96,6 +97,15 @@ public final class JsonCodec {
                 default:
                     if (c < 0x20) {
                         sb.append(String.format("\\u%04x", (int) c));
+                    } else if (Character.isHighSurrogate(c)) {
+                        if (i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                            sb.append(c);
+                            sb.append(s.charAt(++i));
+                        } else {
+                            sb.append('\uFFFD');
+                        }
+                    } else if (Character.isLowSurrogate(c)) {
+                        sb.append('\uFFFD');
                     } else {
                         sb.append(c);
                     }
@@ -105,6 +115,9 @@ public final class JsonCodec {
     }
 
     public static Object parse(String text) {
+        if (text == null) {
+            throw new IllegalArgumentException("JSON input is null");
+        }
         return new Parser(text).parseRoot();
     }
 
@@ -115,6 +128,10 @@ public final class JsonCodec {
             return (Map<String, Object>) o;
         }
         throw new IllegalArgumentException("Expected JSON object");
+    }
+
+    private static boolean isAsciiDigit(char c) {
+        return c >= '0' && c <= '9';
     }
 
     private static final class Parser {
@@ -130,6 +147,9 @@ public final class JsonCodec {
             skipWs();
             Object v = parseValue();
             skipWs();
+            if (pos != s.length()) {
+                throw new IllegalArgumentException("Unexpected trailing character '" + s.charAt(pos) + "' at " + pos);
+            }
             return v;
         }
 
@@ -153,7 +173,7 @@ public final class JsonCodec {
                 case 'f': expect("false"); return Boolean.FALSE;
                 case 'n': expect("null"); return null;
                 default:
-                    if (c == '-' || (c >= '0' && c <= '9')) return parseNumber();
+                    if (c == '-' || isAsciiDigit(c)) return parseNumber();
                     throw new IllegalArgumentException("Unexpected char '" + c + "' at " + pos);
             }
         }
@@ -210,7 +230,9 @@ public final class JsonCodec {
         }
 
         private String parseString() {
-            if (s.charAt(pos) != '"') throw new IllegalArgumentException("Expected '\"' at " + pos);
+            if (pos >= s.length() || s.charAt(pos) != '"') {
+                throw new IllegalArgumentException("Expected '\"' at " + pos);
+            }
             pos++;
             StringBuilder sb = new StringBuilder();
             while (pos < s.length()) {
@@ -229,9 +251,26 @@ public final class JsonCodec {
                         case 'r': sb.append('\r'); break;
                         case 't': sb.append('\t'); break;
                         case 'u':
-                            String hex = s.substring(pos, pos + 4);
+                            if (pos + 4 > s.length()) {
+                                throw new IllegalArgumentException("Incomplete unicode escape at " + pos);
+                            }
+                            int codeUnit = 0;
+                            for (int k = 0; k < 4; k++) {
+                                char h = s.charAt(pos + k);
+                                int digit;
+                                if (h >= '0' && h <= '9') {
+                                    digit = h - '0';
+                                } else if (h >= 'a' && h <= 'f') {
+                                    digit = 10 + (h - 'a');
+                                } else if (h >= 'A' && h <= 'F') {
+                                    digit = 10 + (h - 'A');
+                                } else {
+                                    throw new IllegalArgumentException("Invalid hex digit '" + h + "' in unicode escape at " + (pos + k));
+                                }
+                                codeUnit = (codeUnit << 4) | digit;
+                            }
                             pos += 4;
-                            sb.append((char) Integer.parseInt(hex, 16));
+                            sb.append((char) codeUnit);
                             break;
                         default:
                             sb.append(e);
@@ -246,18 +285,30 @@ public final class JsonCodec {
         private Number parseNumber() {
             int start = pos;
             if (s.charAt(pos) == '-') pos++;
-            while (pos < s.length() && Character.isDigit(s.charAt(pos))) pos++;
+            int intStart = pos;
+            while (pos < s.length() && isAsciiDigit(s.charAt(pos))) pos++;
+            if (pos == intStart) {
+                throw new IllegalArgumentException("Invalid number at " + start);
+            }
             boolean isFloat = false;
             if (pos < s.length() && s.charAt(pos) == '.') {
                 isFloat = true;
                 pos++;
-                while (pos < s.length() && Character.isDigit(s.charAt(pos))) pos++;
+                int fracStart = pos;
+                while (pos < s.length() && isAsciiDigit(s.charAt(pos))) pos++;
+                if (pos == fracStart) {
+                    throw new IllegalArgumentException("Invalid fractional number at " + start);
+                }
             }
             if (pos < s.length() && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
                 isFloat = true;
                 pos++;
                 if (pos < s.length() && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
-                while (pos < s.length() && Character.isDigit(s.charAt(pos))) pos++;
+                int expStart = pos;
+                while (pos < s.length() && isAsciiDigit(s.charAt(pos))) pos++;
+                if (pos == expStart) {
+                    throw new IllegalArgumentException("Invalid exponent in number at " + start);
+                }
             }
             String num = s.substring(start, pos);
             if (isFloat) {

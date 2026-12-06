@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public struct SendableJSON: @unchecked Sendable {
     public let dict: [String: Any]
@@ -16,7 +17,7 @@ public enum MarsEngineError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .javaNotFound:
-            return "Java Runtime (JRE 8+) was not found. Install Java to run the MARS MIPS backend."
+            return "MARS's bundled Java runtime is missing and no fallback Java Runtime (JRE 8+) was found on this Mac. Reinstall MARS.app or install Java to run the MARS MIPS backend."
         case .backendJarNotFound(let paths):
             return "mars-backend.jar was not found. Searched: \(paths.joined(separator: ", "))"
         case .notRunning:
@@ -32,13 +33,111 @@ public enum MarsEngineError: LocalizedError, Sendable {
 public enum MarsBackendEvent: Sendable {
     case ready(version: String)
     case runIO(String)
+    case clearRunIO
     case marsMessage(String)
     case stateTick(ExecutionStateSnapshot, textSegment: [TextSegmentRow]?)
-    case runFinished(done: Bool, reason: String, errorMessage: String?, state: ExecutionStateSnapshot, textSegment: [TextSegmentRow]?)
+    case runFinished(
+        done: Bool,
+        reason: String,
+        errorMessage: String?,
+        state: ExecutionStateSnapshot,
+        textSegment: [TextSegmentRow]?,
+        exitCode: Int?,
+        runId: Int?
+    )
     case inputRequest(PendingInputRequest)
     case dialogRequest(PendingDialogRequest)
     case mmioDisplay(charCode: Int, clear: Bool)
     case terminated(status: Int32)
+}
+
+/// O(N) cursor-based newline framer for incremental pipe chunks (avoids O(N^2) head removals).
+public struct NewlineByteFramer: Sendable {
+    private var buffer = Data()
+    private var readOffset: Int = 0
+    private var scanOffset: Int = 0
+
+    public init() {}
+
+    public mutating func append(_ chunk: Data) -> [Data] {
+        guard !chunk.isEmpty else { return [] }
+        buffer.append(chunk)
+        var lines: [Data] = []
+        while scanOffset < buffer.count,
+              let nlIdx = buffer[scanOffset...].firstIndex(of: 0x0A) {
+            var lineEnd = nlIdx
+            if lineEnd > readOffset && buffer[lineEnd - 1] == 0x0D {
+                lineEnd -= 1
+            }
+            if lineEnd > readOffset {
+                lines.append(Data(buffer[readOffset..<lineEnd]))
+            }
+            readOffset = nlIdx + 1
+            scanOffset = readOffset
+        }
+        scanOffset = buffer.count
+
+        if readOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+            scanOffset = 0
+        } else if readOffset >= 65_536 && readOffset * 2 >= buffer.count {
+            buffer.removeSubrange(0..<readOffset)
+            scanOffset -= readOffset
+            readOffset = 0
+        }
+        return lines
+    }
+
+    public mutating func flushRemaining() -> Data? {
+        guard readOffset < buffer.count else {
+            buffer.removeAll(keepingCapacity: false)
+            readOffset = 0
+            scanOffset = 0
+            return nil
+        }
+        var end = buffer.count
+        if end > readOffset && buffer[end - 1] == 0x0D {
+            end -= 1
+        }
+        let trailing = end > readOffset ? Data(buffer[readOffset..<end]) : nil
+        buffer.removeAll(keepingCapacity: false)
+        readOffset = 0
+        scanOffset = 0
+        return trailing
+    }
+}
+
+/// Thread-safe handle allowing synchronous cleanup from `applicationWillTerminate`.
+private final class ActiveProcessHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pid: Int32 = 0
+    private var stdinFD: Int32 = -1
+
+    func set(pid: Int32, stdinFD: Int32) {
+        lock.lock()
+        self.pid = pid
+        self.stdinFD = stdinFD
+        lock.unlock()
+    }
+
+    func clear(matchingPid: Int32? = nil) {
+        lock.lock()
+        if matchingPid == nil || self.pid == matchingPid {
+            self.pid = 0
+            self.stdinFD = -1
+        }
+        lock.unlock()
+    }
+
+    func takeForImmediateExit() -> (pid: Int32, stdinFD: Int32) {
+        lock.lock()
+        let out = (self.pid, self.stdinFD)
+        self.pid = 0
+        self.stdinFD = -1
+        lock.unlock()
+        return out
+    }
 }
 
 /// Manages the real MARS 4.5 Java backend subprocess over private JSON-line stdio pipes.
@@ -46,19 +145,48 @@ public actor MarsEngineClient {
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var nextId: Int = 1
+    private var sessionId: UInt64 = 0
     private var pendingRequests: [Int: CheckedContinuation<SendableJSON, Error>] = [:]
     private var eventContinuation: AsyncStream<MarsBackendEvent>.Continuation?
     private var readTask: Task<Void, Never>?
+    private var stderrTask: Task<Void, Never>?
+    private let activeHandle = ActiveProcessHandle()
+    public private(set) var isUsingBundledRuntime: Bool = false
 
     public init() {}
 
     public func start() throws -> AsyncStream<MarsBackendEvent> {
-        let javaPath = try Self.locateJavaBinary()
+        // Stop any prior running process cleanly before launching a new session
+        if process != nil || eventContinuation != nil {
+            stopProcess()
+        }
+
+        let bundledJavaURL = Self.locateBundledRuntimeJava()
+        let javaPath: String
+        if let bundledJavaURL {
+            javaPath = bundledJavaURL.path
+            self.isUsingBundledRuntime = true
+        } else {
+            javaPath = try Self.locateJavaBinary()
+            self.isUsingBundledRuntime = false
+        }
         let jarPath = try Self.locateBackendJar()
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: javaPath)
+        if let bundledJavaURL {
+            let runtimeRootURL = bundledJavaURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+            var env = ProcessInfo.processInfo.environment
+            env["JAVA_HOME"] = runtimeRootURL.path
+            env.removeValue(forKey: "JAVA_TOOL_OPTIONS")
+            env.removeValue(forKey: "_JAVA_OPTIONS")
+            env.removeValue(forKey: "JDK_JAVA_OPTIONS")
+            proc.environment = env
+        }
         proc.arguments = [
+            "-Dfile.encoding=UTF-8",
             "-Dapple.awt.UIElement=true",
             "-Xms64m",
             "-Xmx512m",
@@ -73,13 +201,23 @@ public actor MarsEngineClient {
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
+        // Prevent SIGPIPE crashes if the child process exits while Swift writes to stdin
+        let writeFD = inPipe.fileHandleForWriting.fileDescriptor
+        _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
+
+        sessionId &+= 1
+        let mySession = sessionId
+
+        var capturedEventCont: AsyncStream<MarsBackendEvent>.Continuation!
         let stream = AsyncStream<MarsBackendEvent> { continuation in
-            self.eventContinuation = continuation
+            capturedEventCont = continuation
         }
+        self.eventContinuation = capturedEventCont
 
         try proc.run()
         self.process = proc
         self.stdinHandle = inPipe.fileHandleForWriting
+        self.activeHandle.set(pid: proc.processIdentifier, stdinFD: writeFD)
 
         // Background stdout/stderr JSON-line readers on dedicated GCD queues
         // feeding FIFO AsyncStreams so Swift's cooperative pool is never blocked
@@ -91,39 +229,49 @@ public actor MarsEngineClient {
         let lineStream = AsyncStream<Data> { lineCont = $0 }
         let capturedLineCont = lineCont!
 
-        DispatchQueue(label: "edu.mars.mips.engine.stderr", qos: .utility).async { [weak self] in
-            var errBuf = Data()
+        var errCont: AsyncStream<String>.Continuation!
+        let errStream = AsyncStream<String> { errCont = $0 }
+        let capturedErrCont = errCont!
+
+        DispatchQueue(label: "edu.mars.mips.engine.stderr", qos: .utility).async {
+            var framer = NewlineByteFramer()
             while true {
                 let chunk = errHandle.availableData
                 if chunk.isEmpty { break }
-                errBuf.append(chunk)
-                if let text = String(data: errBuf, encoding: .utf8), text.contains("\n") {
-                    errBuf.removeAll(keepingCapacity: true)
-                    let captured = text
-                    Task { await self?.emitEvent(.marsMessage(captured)) }
+                for lineData in framer.append(chunk) {
+                    capturedErrCont.yield(String(decoding: lineData, as: UTF8.self) + "\n")
                 }
             }
+            if let trailing = framer.flushRemaining(), !trailing.isEmpty {
+                capturedErrCont.yield(String(decoding: trailing, as: UTF8.self) + "\n")
+            }
+            capturedErrCont.finish()
         }
 
         DispatchQueue(label: "edu.mars.mips.engine.stdout", qos: .userInitiated).async {
-            var buffer = Data()
+            var framer = NewlineByteFramer()
             while true {
                 let chunk = outHandle.availableData
                 if chunk.isEmpty { break }
-                buffer.append(chunk)
-                while let nlRange = buffer.range(of: Data([0x0A])) {
-                    let lineData = buffer.subdata(in: 0..<nlRange.lowerBound)
-                    buffer.removeSubrange(0..<nlRange.upperBound)
-                    guard !lineData.isEmpty else { continue }
+                for lineData in framer.append(chunk) {
                     capturedLineCont.yield(lineData)
                 }
+            }
+            if let trailing = framer.flushRemaining(), !trailing.isEmpty {
+                capturedLineCont.yield(trailing)
             }
             capturedLineCont.finish()
         }
 
+        self.stderrTask = Task { [weak self] in
+            for await errLine in errStream {
+                await self?.handleStderrLine(errLine, session: mySession)
+            }
+        }
+
         self.readTask = Task { [weak self] in
             for await lineData in lineStream {
-                await self?.handleLineData(lineData)
+                await self?.handleLineData(lineData, session: mySession)
             }
             let status: Int32 = await withCheckedContinuation { cont in
                 DispatchQueue.global(qos: .utility).async {
@@ -131,25 +279,87 @@ public actor MarsEngineClient {
                     cont.resume(returning: proc.terminationStatus)
                 }
             }
-            await self?.handleTermination(status: status)
+            await self?.handleTermination(status: status, pid: proc.processIdentifier, session: mySession)
         }
 
         return stream
     }
 
     public func stopProcess() {
-        if let proc = process, proc.isRunning {
-            Task {
-                _ = try? await call("shutdown", params: SendableJSON())
-            }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) {
-                if proc.isRunning { proc.terminate() }
-            }
-        }
-        readTask?.cancel()
-        readTask = nil
+        sessionId &+= 1
+
+        let oldProc = process
+        let oldStdin = stdinHandle
+        let oldCont = eventContinuation
+        let oldPending = pendingRequests
+
         process = nil
         stdinHandle = nil
+        eventContinuation = nil
+        pendingRequests.removeAll()
+
+        readTask?.cancel()
+        readTask = nil
+        stderrTask?.cancel()
+        stderrTask = nil
+
+        if let oldProc {
+            activeHandle.clear(matchingPid: oldProc.processIdentifier)
+        } else {
+            activeHandle.clear()
+        }
+
+        // Send graceful shutdown command BEFORE closing stdin
+        if let oldStdin {
+            if oldProc?.isRunning == true {
+                let shutdownPayload = Data("{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n".utf8)
+                try? oldStdin.write(contentsOf: shutdownPayload)
+            }
+            try? oldStdin.close()
+        }
+
+        if let oldProc, oldProc.isRunning {
+            let pid = oldProc.processIdentifier
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                if oldProc.isRunning {
+                    oldProc.terminate()
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                    if oldProc.isRunning {
+                        _ = Darwin.kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+
+        for (_, cont) in oldPending {
+            cont.resume(throwing: MarsEngineError.notRunning)
+        }
+        oldCont?.finish()
+    }
+
+    /// Synchronous shutdown entry point safe to invoke directly from `applicationWillTerminate`.
+    nonisolated public func terminateImmediatelyForAppExit() {
+        let (pid, stdinFD) = activeHandle.takeForImmediateExit()
+        if stdinFD >= 0 {
+            let msg = "{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n"
+            msg.withCString { ptr in
+                _ = Darwin.write(stdinFD, ptr, strlen(ptr))
+            }
+            _ = Darwin.close(stdinFD)
+        }
+        guard pid > 0 else { return }
+        _ = Darwin.kill(pid, SIGTERM)
+        var status: Int32 = 0
+        for _ in 0..<20 {
+            let waited = Darwin.waitpid(pid, &status, WNOHANG)
+            if waited == pid || waited == -1 {
+                return
+            }
+            Darwin.usleep(10_000) // 10ms, total up to 200ms
+        }
+        _ = Darwin.kill(pid, SIGKILL)
+        _ = Darwin.waitpid(pid, &status, WNOHANG)
     }
 
     public func call(_ method: String, params: SendableJSON = SendableJSON()) async throws -> SendableJSON {
@@ -169,14 +379,28 @@ public actor MarsEngineClient {
         var lineData = jsonData
         lineData.append(0x0A)
 
-        return try await withCheckedThrowingContinuation { continuation in
-            pendingRequests[reqId] = continuation
-            do {
-                try stdinHandle.write(contentsOf: lineData)
-            } catch {
-                pendingRequests.removeValue(forKey: reqId)
-                continuation.resume(throwing: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                pendingRequests[reqId] = continuation
+                do {
+                    try stdinHandle.write(contentsOf: lineData)
+                } catch {
+                    pendingRequests.removeValue(forKey: reqId)
+                    continuation.resume(throwing: error)
+                }
             }
+        } onCancel: {
+            Task { await self.cancelPendingRequest(id: reqId) }
+        }
+    }
+
+    private func cancelPendingRequest(id: Int) {
+        if let cont = pendingRequests.removeValue(forKey: id) {
+            cont.resume(throwing: CancellationError())
         }
     }
 
@@ -184,7 +408,16 @@ public actor MarsEngineClient {
         eventContinuation?.yield(event)
     }
 
-    private func handleTermination(status: Int32) {
+    private func handleStderrLine(_ line: String, session: UInt64) {
+        guard session == self.sessionId else { return }
+        emitEvent(.marsMessage(line))
+    }
+
+    private func handleTermination(status: Int32, pid: Int32, session: UInt64) {
+        guard session == self.sessionId else { return }
+        activeHandle.clear(matchingPid: pid)
+        process = nil
+        stdinHandle = nil
         let pending = pendingRequests
         pendingRequests.removeAll()
         for (_, cont) in pending {
@@ -192,10 +425,22 @@ public actor MarsEngineClient {
         }
         eventContinuation?.yield(.terminated(status: status))
         eventContinuation?.finish()
+        eventContinuation = nil
     }
 
-    private func handleLineData(_ data: Data) {
-        guard let obj = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+    private func handleLineData(_ data: Data, session: UInt64) {
+        guard session == self.sessionId else { return }
+        let obj: [String: Any]
+        do {
+            guard let parsed = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
+                let rawPreview = String(decoding: data.prefix(200), as: UTF8.self)
+                emitEvent(.marsMessage("[MARS Engine] Non-object JSON message from backend: \(rawPreview)\n"))
+                return
+            }
+            obj = parsed
+        } catch {
+            let rawPreview = String(decoding: data.prefix(200), as: UTF8.self)
+            emitEvent(.marsMessage("[MARS Engine] Failed to decode backend JSON (\(error.localizedDescription)): \(rawPreview)\n"))
             return
         }
 
@@ -219,6 +464,8 @@ public actor MarsEngineClient {
             emitEvent(.ready(version: (obj["version"] as? String) ?? "4.5"))
         case "run_io":
             emitEvent(.runIO((obj["text"] as? String) ?? ""))
+        case "clear_run_io":
+            emitEvent(.clearRunIO)
         case "mars_message":
             emitEvent(.marsMessage((obj["text"] as? String) ?? ""))
         case "state_tick":
@@ -232,7 +479,17 @@ public actor MarsEngineClient {
             let errMsg = obj["errorMessage"] as? String
             let state = Self.parseState((obj["state"] as? [String: Any]) ?? [:])
             let textSeg = (obj["textSegment"] as? [[String: Any]]).map(Self.parseTextSegment)
-            emitEvent(.runFinished(done: done, reason: reason, errorMessage: errMsg, state: state, textSegment: textSeg))
+            let exitCode = obj["exitCode"] as? Int
+            let runId = obj["runId"] as? Int
+            emitEvent(.runFinished(
+                done: done,
+                reason: reason,
+                errorMessage: errMsg,
+                state: state,
+                textSegment: textSeg,
+                exitCode: exitCode,
+                runId: runId
+            ))
         case "input_request":
             let req = PendingInputRequest(
                 requestId: (obj["requestId"] as? Int) ?? 0,
@@ -262,7 +519,53 @@ public actor MarsEngineClient {
 
     // MARK: - Locators
 
+    public static func locateBundledRuntimeJava() -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+
+        // 1. Inside MARS.app bundle resources (MARS.app/Contents/Resources/runtime/bin/java)
+        if let resURL = Bundle.main.resourceURL {
+            candidates.append(resURL.appendingPathComponent("runtime/bin/java"))
+        }
+
+        // 2. Explicit Contents/Resources path relative to bundle root
+        candidates.append(Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/runtime/bin/java"))
+
+        // 3. Dev tree relative candidates (executable dir, Bundle.main.bundleURL ancestors, and cwd)
+        let execDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        candidates.append(execDir.appendingPathComponent("../Resources/runtime/bin/java").standardizedFileURL)
+
+        var ancestor = Bundle.main.bundleURL.standardizedFileURL
+        for _ in 0..<8 {
+            candidates.append(ancestor.appendingPathComponent("MarsApp/Resources/runtime/bin/java"))
+            candidates.append(ancestor.appendingPathComponent("Resources/runtime/bin/java"))
+            let parent = ancestor.deletingLastPathComponent()
+            if parent.path == ancestor.path { break }
+            ancestor = parent
+        }
+
+        let cwdURL = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
+        candidates.append(cwdURL.appendingPathComponent("MarsApp/Resources/runtime/bin/java"))
+        candidates.append(cwdURL.appendingPathComponent("Resources/runtime/bin/java"))
+
+        var seen = Set<String>()
+        for url in candidates {
+            let standardized = url.standardizedFileURL
+            let path = standardized.path
+            guard seen.insert(path).inserted else { continue }
+            if fm.isExecutableFile(atPath: path) {
+                return standardized
+            }
+        }
+        return nil
+    }
+
     public static func locateJavaBinary() throws -> String {
+        // Check bundled zero-dependency OpenJDK runtime FIRST before touching system Java
+        if let bundledJava = locateBundledRuntimeJava() {
+            return bundledJava.path
+        }
+
         let fm = FileManager.default
         var candidates: [String] = []
         if let resURL = Bundle.main.resourceURL {
@@ -287,14 +590,49 @@ public actor MarsEngineClient {
             "/Library/Internet Plug-Ins/JavaAppletPlugin.plugin/Contents/Home/bin/java",
             "/usr/local/opt/openjdk/bin/java"
         ])
-        candidates.append("/usr/bin/java")
 
         for path in candidates {
             if fm.isExecutableFile(atPath: path) {
                 return path
             }
         }
+
+        // Resolve via macOS /usr/libexec/java_home BEFORE /usr/bin/java (avoids Apple stub false positive!)
+        let javaHomeHelper = "/usr/libexec/java_home"
+        if fm.isExecutableFile(atPath: javaHomeHelper) {
+            if let resolvedHome = resolveViaJavaHome(helperPath: javaHomeHelper) {
+                let binPath = resolvedHome + "/bin/java"
+                if fm.isExecutableFile(atPath: binPath) {
+                    return binPath
+                }
+            }
+            // If /usr/libexec/java_home exists and failed, /usr/bin/java is the Apple stub; do not return it.
+            throw MarsEngineError.javaNotFound
+        }
+
+        if fm.isExecutableFile(atPath: "/usr/bin/java") {
+            return "/usr/bin/java"
+        }
         throw MarsEngineError.javaNotFound
+    }
+
+    private static func resolveViaJavaHome(helperPath: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: helperPath)
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return path.isEmpty ? nil : path
+        } catch {
+            return nil
+        }
     }
 
     public static func locateBackendJar() throws -> String {
@@ -381,6 +719,8 @@ public actor MarsEngineClient {
         t.sevenSegLeft = (d["sevenSegLeft"] as? Int) ?? 0
         t.sevenSegRight = (d["sevenSegRight"] as? Int) ?? 0
         t.mmioDisplayText = (d["mmioDisplayText"] as? String) ?? ""
+        t.mmioRxCtrl = (d["mmioRxCtrl"] as? Int) ?? 0
+        t.mmioTxCtrl = (d["mmioTxCtrl"] as? Int) ?? 1
         return t
     }
 

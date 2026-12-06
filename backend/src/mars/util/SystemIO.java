@@ -3,6 +3,7 @@ package mars.util;
 import mars.*;
 import mars.bridge.BridgeIO;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import javax.swing.*;
 import java.util.*;
 
@@ -27,7 +28,18 @@ public class SystemIO {
     private static final int STDOUT = 1;
     private static final int STDERR = 2;
 
+    private static volatile File workingDirectory = new File(System.getProperty("user.home", "."));
     private static BufferedReader inputReader = null;
+
+    public static void setWorkingDirectory(File dir) {
+        if (dir != null && dir.isDirectory()) {
+            workingDirectory = dir;
+        }
+    }
+
+    public static File getWorkingDirectory() {
+        return workingDirectory;
+    }
 
     public static int readInteger(int serviceNumber) {
         String input = "0";
@@ -194,12 +206,13 @@ public class SystemIO {
     public static int writeToFile(int fd, byte[] myBuffer, int lengthRequested) {
         if ((fd == STDOUT || fd == STDERR) && BridgeIO.isActive()) {
             int len = Math.max(0, Math.min(lengthRequested, myBuffer.length));
-            String data = new String(myBuffer, 0, len);
+            String data = new String(myBuffer, 0, len, StandardCharsets.UTF_8);
             BridgeIO.emitRunOutput(data);
             return len;
         }
         if ((fd == STDOUT || fd == STDERR) && Globals.getGui() != null) {
-            String data = new String(myBuffer);
+            int len = Math.max(0, Math.min(lengthRequested, myBuffer.length));
+            String data = new String(myBuffer, 0, len, StandardCharsets.UTF_8);
             Globals.getGui().getMessagesPane().postRunMessage(data);
             return data.length();
         }
@@ -228,15 +241,20 @@ public class SystemIO {
         if (fd == STDIN && BridgeIO.isActive()) {
             String input = BridgeIO.requestInput("string", "STDIN read (" + lengthRequested + " bytes)", lengthRequested, false);
             if (input == null) input = "";
-            byte[] bytesRead = input.getBytes();
-            for (int i = 0; i < myBuffer.length; i++) {
-                myBuffer[i] = (i < bytesRead.length) ? bytesRead[i] : 0;
+            if (!input.endsWith("\n") && input.length() < lengthRequested) {
+                input = input + "\n";
             }
-            return Math.min(myBuffer.length, bytesRead.length);
+            byte[] bytesRead = input.getBytes(StandardCharsets.UTF_8);
+            int limit = Math.max(0, Math.min(lengthRequested, myBuffer.length));
+            int count = Math.min(limit, bytesRead.length);
+            for (int i = 0; i < myBuffer.length; i++) {
+                myBuffer[i] = (i < count) ? bytesRead[i] : 0;
+            }
+            return count;
         }
         if (fd == STDIN && Globals.getGui() != null) {
             String input = Globals.getGui().getMessagesPane().getInputString(lengthRequested);
-            byte[] bytesRead = input.getBytes();
+            byte[] bytesRead = input.getBytes(StandardCharsets.UTF_8);
             for (int i = 0; i < myBuffer.length; i++) {
                 myBuffer[i] = (i < bytesRead.length) ? bytesRead[i] : 0;
             }
@@ -266,24 +284,36 @@ public class SystemIO {
         int retValue = -1;
         FileInputStream inputStream;
         FileOutputStream outputStream;
-        int fdToUse = FileIOData.nowOpening(filename, flags);
+
+        File targetFile = new File(filename);
+        if (!targetFile.isAbsolute()) {
+            File wd = workingDirectory;
+            if (wd != null) {
+                targetFile = new File(wd, filename);
+            }
+        }
+        String resolvedPath = targetFile.getPath();
+
+        int fdToUse = FileIOData.nowOpening(resolvedPath, flags);
         retValue = fdToUse;
         if (fdToUse < 0) {
             return -1;
         }
         if (flags == O_RDONLY) {
             try {
-                inputStream = new FileInputStream(filename);
+                inputStream = new FileInputStream(targetFile);
                 FileIOData.setStreamInUse(fdToUse, inputStream);
             } catch (FileNotFoundException e) {
+                FileIOData.close(fdToUse);
                 fileErrorString = new String("File " + filename + " not found, open for input.");
                 retValue = -1;
             }
         } else if ((flags & O_WRONLY) != 0) {
             try {
-                outputStream = new FileOutputStream(filename, ((flags & O_APPEND) != 0));
+                outputStream = new FileOutputStream(targetFile, ((flags & O_APPEND) != 0));
                 FileIOData.setStreamInUse(fdToUse, outputStream);
             } catch (FileNotFoundException e) {
+                FileIOData.close(fdToUse);
                 fileErrorString = new String("File " + filename + " not found, open for output.");
                 retValue = -1;
             }
@@ -305,7 +335,7 @@ public class SystemIO {
 
     private static BufferedReader getInputReader() {
         if (inputReader == null) {
-            inputReader = new BufferedReader(new InputStreamReader(System.in));
+            inputReader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         }
         return inputReader;
     }
@@ -315,14 +345,14 @@ public class SystemIO {
         private static int[] fileFlags = new int[SYSCALL_MAXFILES];
         private static Object[] streams = new Object[SYSCALL_MAXFILES];
 
-        private static void resetFiles() {
+        private static synchronized void resetFiles() {
             for (int i = 0; i < SYSCALL_MAXFILES; i++) {
                 close(i);
             }
             setupStdio();
         }
 
-        private static void setupStdio() {
+        private static synchronized void setupStdio() {
             fileNames[STDIN]  = "STDIN";
             fileNames[STDOUT] = "STDOUT";
             fileNames[STDERR] = "STDERR";
@@ -336,15 +366,18 @@ public class SystemIO {
             System.err.flush();
         }
 
-        private static void setStreamInUse(int fd, Object s) {
-            streams[fd] = s;
+        private static synchronized void setStreamInUse(int fd, Object s) {
+            if (fd >= 0 && fd < SYSCALL_MAXFILES) {
+                streams[fd] = s;
+            }
         }
 
-        private static Object getStreamInUse(int fd) {
+        private static synchronized Object getStreamInUse(int fd) {
+            if (fd < 0 || fd >= SYSCALL_MAXFILES) return null;
             return streams[fd];
         }
 
-        private static boolean filenameInUse(String requestedFilename) {
+        private static synchronized boolean filenameInUse(String requestedFilename) {
             for (int i = 0; i < SYSCALL_MAXFILES; i++) {
                 if (fileNames[i] != null && fileNames[i].equals(requestedFilename)) {
                     return true;
@@ -353,7 +386,7 @@ public class SystemIO {
             return false;
         }
 
-        private static boolean fdInUse(int fd, int flag) {
+        private static synchronized boolean fdInUse(int fd, int flag) {
             if (fd < 0 || fd >= SYSCALL_MAXFILES) {
                 return false;
             } else if (fileNames[fd] != null && fileFlags[fd] == 0 && flag == 0) {
@@ -364,7 +397,7 @@ public class SystemIO {
             return false;
         }
 
-        private static void close(int fd) {
+        private static synchronized void close(int fd) {
             if (fd <= STDERR || fd >= SYSCALL_MAXFILES)
                 return;
             fileNames[fd] = null;
@@ -384,7 +417,7 @@ public class SystemIO {
             }
         }
 
-        private static int nowOpening(String filename, int flag) {
+        private static synchronized int nowOpening(String filename, int flag) {
             int i = 0;
             if (filenameInUse(filename)) {
                 fileErrorString = new String("File name " + filename + " is already open.");
@@ -394,7 +427,7 @@ public class SystemIO {
                 fileErrorString = new String("File name " + filename + " has unknown requested opening flag");
                 return -1;
             }
-            while (fileNames[i] != null && i < SYSCALL_MAXFILES) {
+            while (i < SYSCALL_MAXFILES && fileNames[i] != null) {
                 i++;
             }
             if (i >= SYSCALL_MAXFILES) {

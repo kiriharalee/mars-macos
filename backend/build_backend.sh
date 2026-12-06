@@ -21,9 +21,74 @@ if [ ! -f "$ECJ_JAR" ]; then
     curl -fsSL -o "$ECJ_JAR" "https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/3.26.0/ecj-3.26.0.jar"
 fi
 
-echo "Compiling MarsBridge + MARS I/O hooks against upstream MARS..."
+is_valid_java() {
+    [ -n "${1:-}" ] && [ -x "$1" ] && "$1" -version >/dev/null 2>&1
+}
+
+find_cached_temurin_java() {
+    local cache_dir="$ROOT_DIR/.build-tools/temurin-jdk-21-arm64"
+    if [ -x "$cache_dir/Contents/Home/bin/java" ]; then
+        echo "$cache_dir/Contents/Home/bin/java"
+        return 0
+    fi
+    if [ -d "$cache_dir" ]; then
+        local candidate
+        while IFS= read -r candidate; do
+            if [ -x "$candidate/bin/java" ]; then
+                echo "$candidate/bin/java"
+                return 0
+            fi
+        done < <(find "$cache_dir" -maxdepth 3 -type d -path "*/Contents/Home" 2>/dev/null | sort)
+    fi
+    return 1
+}
+
+resolve_java_bin() {
+    if [ -n "${JAVA_HOME:-}" ] && is_valid_java "$JAVA_HOME/bin/java"; then
+        echo "$JAVA_HOME/bin/java"
+        return 0
+    fi
+
+    if [ -x "/usr/libexec/java_home" ]; then
+        local sys_home
+        if sys_home="$(/usr/libexec/java_home 2>/dev/null)" && is_valid_java "$sys_home/bin/java"; then
+            echo "$sys_home/bin/java"
+            return 0
+        fi
+    fi
+
+    local path_java
+    if path_java="$(command -v java 2>/dev/null)" && [ "$path_java" != "/usr/bin/java" ] && is_valid_java "$path_java"; then
+        echo "$path_java"
+        return 0
+    fi
+
+    if [ ! -x "/usr/libexec/java_home" ] && is_valid_java "/usr/bin/java"; then
+        echo "/usr/bin/java"
+        return 0
+    fi
+
+    local temurin_java
+    if temurin_java="$(find_cached_temurin_java)" && is_valid_java "$temurin_java"; then
+        echo "$temurin_java"
+        return 0
+    fi
+
+    echo "No valid system Java found; downloading cached Eclipse Temurin 21 JDK..." >&2
+    "$ROOT_DIR/scripts/build_runtime.sh" --jdk-only >&2
+    if temurin_java="$(find_cached_temurin_java)" && is_valid_java "$temurin_java"; then
+        echo "$temurin_java"
+        return 0
+    fi
+
+    echo "ERROR: Unable to locate or download a Java runtime to compile mars-backend.jar." >&2
+    return 1
+}
+
+JAVA_BIN="$(resolve_java_bin)"
+echo "Compiling MarsBridge + MARS I/O hooks against upstream MARS using: $JAVA_BIN"
 JAVA_FILES=$(find "$BACKEND_DIR/src" -name "*.java" | sort)
-java -jar "$ECJ_JAR" -source 1.8 -target 1.8 -encoding UTF-8 -nowarn \
+"$JAVA_BIN" -jar "$ECJ_JAR" -source 1.8 -target 1.8 -encoding UTF-8 -nowarn \
     -cp "$MARS_DIR" \
     -d "$CLASSES_DIR" \
     $JAVA_FILES

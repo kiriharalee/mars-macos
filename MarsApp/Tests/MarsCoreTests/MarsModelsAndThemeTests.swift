@@ -1,0 +1,265 @@
+import Foundation
+import AppKit
+import SwiftUI
+import Testing
+@testable import MarsCore
+
+@Suite("MarsModels, MarsTheme & Engine Helpers")
+struct MarsModelsAndThemeTests {
+
+    // MARK: - MarsFormat Strict Parsers & Word-to-ASCII
+
+    @Test("MarsFormat.parseInt32Strict handles decimal, hex, binary, chars, and rejects overflow")
+    func parseInt32StrictTests() {
+        #expect((try? MarsFormat.parseInt32Strict("42").get()) == 42)
+        #expect((try? MarsFormat.parseInt32Strict("-2147483648").get()) == Int32.min)
+        #expect((try? MarsFormat.parseInt32Strict("4294967295").get()) == -1) // UInt32.max bit-pattern
+        #expect((try? MarsFormat.parseInt32Strict("0xdead_beef").get()) == Int32(bitPattern: 0xDEADBEEF))
+        #expect((try? MarsFormat.parseInt32Strict("-0x10").get()) == -16)
+        #expect((try? MarsFormat.parseInt32Strict("-0x80000000").get()) == Int32.min)
+        #expect((try? MarsFormat.parseInt32Strict("0b1010_0101").get()) == 0xA5)
+        #expect((try? MarsFormat.parseInt32Strict("'A'").get()) == 65)
+        #expect((try? MarsFormat.parseInt32Strict("'\\n'").get()) == 10)
+
+        // Overflow & invalid format rejections
+        if case .failure(.outOfRange) = MarsFormat.parseInt32Strict("4294967296") {
+            // expected
+        } else {
+            Issue.record("Expected outOfRange for 4294967296")
+        }
+        if case .failure(.outOfRange) = MarsFormat.parseInt32Strict("-2147483649") {
+            // expected
+        } else {
+            Issue.record("Expected outOfRange for -2147483649")
+        }
+        if case .failure(.invalidFormat) = MarsFormat.parseInt32Strict("12abc") {
+            // expected
+        } else {
+            Issue.record("Expected invalidFormat for 12abc")
+        }
+        if case .failure(.empty) = MarsFormat.parseInt32Strict("   ") {
+            // expected
+        } else {
+            Issue.record("Expected empty error for whitespace")
+        }
+    }
+
+    @Test("MarsFormat.parseHex32Strict unconditionally parses radix 16 including '40490000'")
+    func parseHex32StrictTests() {
+        // Key regression test: IEEE 754 float Pi approximation "40490000" must parse as hex 0x40490000, NOT decimal!
+        #expect((try? MarsFormat.parseHex32Strict("40490000").get()) == 0x4049_0000)
+        #expect((try? MarsFormat.parseHex32Strict("0x4049_0000").get()) == 0x4049_0000)
+        #expect((try? MarsFormat.parseHex32Strict("40 49 00 00").get()) == 0x4049_0000)
+        #expect((try? MarsFormat.parseHex32Strict("FFFFFFFF").get()) == 0xFFFF_FFFF)
+
+        if case .failure(.outOfRange) = MarsFormat.parseHex32Strict("100000000") {
+            // expected
+        } else {
+            Issue.record("Expected outOfRange for 9-digit hex")
+        }
+        if case .failure(.invalidFormat) = MarsFormat.parseHex32Strict("0xGHIJ") {
+            // expected
+        } else {
+            Issue.record("Expected invalidFormat for non-hex")
+        }
+    }
+
+    @Test("MarsFormat.parseHex64Strict parses 64-bit IEEE 754 double hex cleanly")
+    func parseHex64StrictTests() {
+        #expect((try? MarsFormat.parseHex64Strict("400921fb54442d18").get()) == 0x4009_21FB_5444_2D18)
+        #expect((try? MarsFormat.parseHex64Strict("0x4009_21fb_5444_2d18").get()) == 0x4009_21FB_5444_2D18)
+        if case .failure(.outOfRange) = MarsFormat.parseHex64Strict("10000000000000000") {
+            // expected
+        } else {
+            Issue.record("Expected outOfRange for 17-digit hex")
+        }
+    }
+
+    @Test("MarsFormat.parseFloatStrict and parseDoubleStrict handle NaN, Inf, -0.0, and scientific notation")
+    func parseFloatAndDoubleStrictTests() throws {
+        let nanF = try MarsFormat.parseFloatStrict("NaN").get()
+        #expect(nanF.isNaN)
+
+        let infF = try MarsFormat.parseFloatStrict("inf").get()
+        #expect(infF == .infinity)
+
+        let negInfF = try MarsFormat.parseFloatStrict("-Infinity").get()
+        #expect(negInfF == -.infinity)
+
+        let negZeroF = try MarsFormat.parseFloatStrict("-0.0").get()
+        #expect(negZeroF.bitPattern == 0x8000_0000)
+
+        let sciF = try MarsFormat.parseFloatStrict("1.5e-3").get()
+        #expect(abs(sciF - 0.0015) < 1e-6)
+
+        let nanD = try MarsFormat.parseDoubleStrict("nan").get()
+        #expect(nanD.isNaN)
+
+        let negZeroD = try MarsFormat.parseDoubleStrict("-0.0").get()
+        #expect(negZeroD.bitPattern == 0x8000_0000_0000_0000)
+
+        if case .failure(.outOfRange) = MarsFormat.parseFloatStrict("1e400") {
+            // expected
+        } else {
+            Issue.record("Expected Float overflow to fail with outOfRange")
+        }
+    }
+
+    @Test("MarsFormat.wordToAscii distinguishes space (0x20) as '␣' from NUL")
+    func wordToAsciiTests() {
+        // Little-endian bytes: 'A' (0x41), ' ' (0x20), '\n' (0x0A), '\0' (0x00)
+        let word = Int(Int32(bitPattern: 0x00_0A_20_41))
+        #expect(MarsFormat.wordToAscii(word) == "A ␣ \\n \\0")
+    }
+
+    // MARK: - WCAG Contrast & Custom Themes
+
+    @Test("All 7 built-in themes meet WCAG AA contrast (>= 4.8:1 comments on canvas & active line, >= 4.5:1 button fg & muted text)")
+    func builtInThemeContrastTests() {
+        #expect(MarsTheme.builtIn.count == 7)
+        for theme in MarsTheme.builtIn {
+            let commentOnCanvas = MarsTheme.contrastRatio(theme.commentHex, theme.canvasHex)
+            #expect(commentOnCanvas >= 4.8, "Theme \(theme.id) comment on canvas contrast \(commentOnCanvas) < 4.8")
+
+            let activeLineBg = MarsTheme.blendHex(theme.canvasHex, with: theme.accentHex, alpha: 0.12)
+            let commentOnActiveLine = MarsTheme.contrastRatio(theme.commentHex, activeLineBg)
+            #expect(commentOnActiveLine >= 4.8, "Theme \(theme.id) comment on active line contrast \(commentOnActiveLine) < 4.8")
+
+            let mutedOnCanvas = MarsTheme.contrastRatio(theme.mutedTextHex, theme.canvasHex)
+            #expect(mutedOnCanvas >= 4.5, "Theme \(theme.id) mutedText on canvas contrast \(mutedOnCanvas) < 4.5")
+
+            let buttonContrast = MarsTheme.contrastRatio(theme.accentHex, theme.accentButtonForegroundHex)
+            #expect(buttonContrast >= 4.5, "Theme \(theme.id) accent button fg contrast \(buttonContrast) < 4.5")
+        }
+
+        // Verify automatic button foreground switching for very dark vs very bright custom accents
+        let darkAccentTheme = MarsTheme.builtIn[0].withHex(0x16245C, for: .accent)
+        #expect(darkAccentTheme.accentButtonForegroundHex == 0xFFFFFF)
+
+        let brightAccentTheme = MarsTheme.builtIn[0].withHex(0xFFE066, for: .accent)
+        #expect(brightAccentTheme.accentButtonForegroundHex == 0x0B0E14)
+    }
+
+    @Test("MarsTheme Codable round-trip, role editing, hex parsing, and MarsThemeStore persistence")
+    func themeCodableAndStoreTests() throws {
+        let base = MarsTheme.resolved(id: "tokyo_night")
+        let custom = base
+            .duplicatedAsCustom(name: "Midnight Tokyo Custom", id: "custom_tokyo")
+            .withHex(0x12AB34, for: .opcode)
+            .withHex(0xFF00AA, for: .selection)
+
+        #expect(custom.isCustom == true)
+        #expect(custom.hex(for: .opcode) == 0x12AB34)
+        #expect(custom.hex(for: .selection) == 0xFF00AA)
+
+        // Single-theme JSON round-trip
+        let themeJSON = try MarsThemeStore.encodeThemeJSON(custom)
+        let decodedTheme = try MarsThemeStore.decodeThemeJSON(themeJSON)
+        #expect(decodedTheme == custom)
+
+        // Partial legacy JSON (without selectionHex/searchMatchHex/mutedTextHex/isCustom) decodes safely
+        let partialJSON = #"{"id":"legacy","name":"Legacy","accentHex":16734774,"canvasHex":1117715}"#
+        let legacyDecoded = try MarsThemeStore.decodeThemeJSON(partialJSON)
+        #expect(legacyDecoded.id == "legacy")
+        #expect(legacyDecoded.accentHex == 0xFF5A36)
+
+        // Store overrides + custom themes + JSON round-trip
+        var store = MarsThemeStore()
+        store.upsert(custom)
+        store.upsert(base.withHex(0xABCDEF, for: .comment))
+        #expect(store.isBuiltInOverridden("tokyo_night"))
+        #expect(store.resolved(id: "tokyo_night").commentHex == 0xABCDEF)
+        #expect(store.resolved(id: "custom_tokyo").opcodeHex == 0x12AB34)
+        #expect(store.allThemes.count == MarsTheme.builtIn.count + 1)
+
+        let storeJSON = try store.encodeJSON()
+        let restoredStore = MarsThemeStore.decodeJSON(storeJSON)
+        #expect(restoredStore == store)
+
+        // Hex helpers & NSColor conversion
+        #expect(MarsTheme.hexString(0xFF5A36) == "#FF5A36")
+        #expect(MarsTheme.parseHexColor("#ff5a36") == 0xFF5A36)
+        #expect(MarsTheme.parseHexColor("0x0A1210") == 0x0A1210)
+        #expect(MarsTheme.parseHexColor("#F80") == 0xFF8800)
+        #expect(MarsTheme.parseHexColor("invalid") == nil)
+        #expect(NSColor(hex: 0x3898FF).toHexUInt32() == 0x3898FF)
+    }
+
+    // MARK: - MarsRunSpeed Clamping
+
+    @Test("MarsRunSpeed has 37 clean ticks and clamps legacy persisted indices cleanly")
+    func runSpeedClampingTests() {
+        #expect(MarsRunSpeed.table.count == 37)
+        #expect(MarsRunSpeed.maxIndex == 36)
+        #expect(MarsRunSpeed.interactionLimit == 35)
+        #expect(MarsRunSpeed.speed(for: 35) == 30.0)
+        #expect(MarsRunSpeed.label(for: 35) == "30 inst/s")
+        #expect(MarsRunSpeed.speed(for: 36) == 40.0)
+        #expect(MarsRunSpeed.label(for: 36) == "Max Speed")
+        // Legacy persisted index 40 clamps cleanly to 36 ("Max Speed")
+        #expect(MarsRunSpeed.speed(for: 40) == 40.0)
+        #expect(MarsRunSpeed.label(for: 40) == "Max Speed")
+        #expect(MarsRunSpeed.speed(for: -5) == 0.05)
+    }
+
+    // MARK: - MipsRegisterInfo ABI Roles & CP0 Exception Decoding
+
+    @Test("MipsRegisterInfo provides ABI roles for GPR/special/CP0 and decodes CP0 ExcCode")
+    func registerInfoAndCP0ExceptionTests() {
+        #expect(MipsRegisterInfo.abiRole(for: "$v0")?.short == "Ret / Sys")
+        #expect(MipsRegisterInfo.abiRole(for: "$sp")?.short == "Stack Ptr")
+        #expect(MipsRegisterInfo.abiRole(for: "$ra")?.short == "Return Addr")
+        #expect(MipsRegisterInfo.abiRole(for: "pc")?.short == "Program Ctr")
+        #expect(MipsRegisterInfo.abiRole(for: "hi")?.short == "Mul/Div Hi")
+        #expect(MipsRegisterInfo.abiRole(for: "lo")?.short == "Mul/Div Lo")
+        #expect(MipsRegisterInfo.abiRole(for: "$cause")?.short == "Cause")
+
+        // Cause bits [6:2] carry ExcCode
+        let adel = MipsRegisterInfo.decodeCP0Exception(cause: Int32(4 << 2))
+        #expect(adel?.code == 4 && adel?.mnemonic == "AdEL")
+
+        let ades = MipsRegisterInfo.decodeCP0Exception(cause: Int32(5 << 2))
+        #expect(ades?.code == 5 && ades?.mnemonic == "AdES")
+
+        let ov = MipsRegisterInfo.decodeCP0Exception(cause: Int32(12 << 2))
+        #expect(ov?.code == 12 && ov?.mnemonic == "Ov")
+
+        let sys = MipsRegisterInfo.decodeCP0Exception(cause: Int32(8 << 2))
+        #expect(sys?.code == 8 && sys?.mnemonic == "Sys")
+
+        let fpe = MipsRegisterInfo.decodeCP0Exception(cause: Int32(15 << 2))
+        #expect(fpe?.code == 15 && fpe?.mnemonic == "FPE")
+    }
+
+    // MARK: - Engine Client Framer & Telemetry
+
+    @Test("NewlineByteFramer handles split chunks, CRLF, and trailing EOF flush in O(N)")
+    func newlineByteFramerTests() {
+        var framer = NewlineByteFramer()
+        let lines1 = framer.append(Data("{\"event\":\"rea".utf8))
+        #expect(lines1.isEmpty)
+
+        let lines2 = framer.append(Data("dy\"}\r\n{\"event\":\"run_io\"}\ntrailing".utf8))
+        #expect(lines2.count == 2)
+        #expect(String(decoding: lines2[0], as: UTF8.self) == "{\"event\":\"ready\"}")
+        #expect(String(decoding: lines2[1], as: UTF8.self) == "{\"event\":\"run_io\"}")
+
+        let tail = framer.flushRemaining()
+        #expect(tail.map { String(decoding: $0, as: UTF8.self) } == "trailing")
+        #expect(framer.flushRemaining() == nil)
+    }
+
+    @Test("MarsEngineClient.parseTelemetry parses mmioRxCtrl and mmioTxCtrl")
+    func parseTelemetryMMIOFields() {
+        let tel = MarsEngineClient.parseTelemetry([
+            "totalInstructions": 120,
+            "mmioRxCtrl": 1,
+            "mmioTxCtrl": 0,
+            "mmioDisplayText": "OK"
+        ])
+        #expect(tel.totalInstructions == 120)
+        #expect(tel.mmioRxCtrl == 1)
+        #expect(tel.mmioTxCtrl == 0)
+        #expect(tel.mmioDisplayText == "OK")
+    }
+}

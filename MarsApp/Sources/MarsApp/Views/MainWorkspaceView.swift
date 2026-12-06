@@ -1,51 +1,71 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
-// MARK: - Proportional Vertical Split View (Editor ~74% / Console ~26% instead of 50/50!)
+// MARK: - Proportional Vertical Split View (Persistent Console Height & Zero Invalidation Storms)
 
 struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresentable {
     let showBottom: Bool
+    let uiScale: CGFloat
     let initialTopFraction: CGFloat
-    let top: Top
-    let bottom: Bottom
+    let top: () -> Top
+    let bottom: () -> Bottom
 
-    init(showBottom: Bool, initialTopFraction: CGFloat = 0.74, @ViewBuilder top: () -> Top, @ViewBuilder bottom: () -> Bottom) {
+    init(
+        showBottom: Bool,
+        uiScale: CGFloat = 1.0,
+        initialTopFraction: CGFloat = 0.74,
+        @ViewBuilder top: @escaping () -> Top,
+        @ViewBuilder bottom: @escaping () -> Bottom
+    ) {
         self.showBottom = showBottom
+        self.uiScale = uiScale
         self.initialTopFraction = initialTopFraction
-        self.top = top()
-        self.bottom = bottom()
+        self.top = top
+        self.bottom = bottom
     }
 
     func makeNSViewController(context: Context) -> SplitController<Top, Bottom> {
-        SplitController(top: top, bottom: bottom, showBottom: showBottom, initialTopFraction: initialTopFraction)
+        SplitController(
+            top: top(),
+            bottom: bottom(),
+            showBottom: showBottom,
+            uiScale: uiScale,
+            initialTopFraction: initialTopFraction
+        )
     }
 
     func updateNSViewController(_ vc: SplitController<Top, Bottom>, context: Context) {
-        vc.update(top: top, bottom: bottom, showBottom: showBottom)
+        vc.update(showBottom: showBottom, uiScale: uiScale)
     }
 
     final class SplitController<T: View, B: View>: NSSplitViewController {
+        private static var savedHeightKey: String { "mars.consoleDrawerHeight" }
+
         private let topHost: NSHostingController<T>
         private let bottomHost: NSHostingController<B>
+        private let topItem: NSSplitViewItem
         private let bottomItem: NSSplitViewItem
         private let initialFraction: CGFloat
         private var didApplyInitialSplit = false
+        private var isApplyingProgrammaticSplit = false
 
-        init(top: T, bottom: B, showBottom: Bool, initialTopFraction: CGFloat) {
+        init(top: T, bottom: B, showBottom: Bool, uiScale: CGFloat, initialTopFraction: CGFloat) {
             self.topHost = NSHostingController(rootView: top)
             self.bottomHost = NSHostingController(rootView: bottom)
+            self.topItem = NSSplitViewItem(viewController: topHost)
             self.bottomItem = NSSplitViewItem(viewController: bottomHost)
             self.initialFraction = initialTopFraction
             super.init(nibName: nil, bundle: nil)
 
             splitView.isVertical = false
             splitView.dividerStyle = .thin
+            splitView.delegate = self
 
-            let topItem = NSSplitViewItem(viewController: topHost)
             topItem.minimumThickness = 220
             topItem.holdingPriority = .defaultLow
 
-            bottomItem.minimumThickness = 135
+            bottomItem.minimumThickness = Self.scaledBottomMinThickness(for: uiScale)
             bottomItem.holdingPriority = .defaultHigh
             bottomItem.isCollapsed = !showBottom
 
@@ -55,26 +75,516 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
 
         required init?(coder: NSCoder) { fatalError() }
 
+        private static func scaledBottomMinThickness(for scale: CGFloat) -> CGFloat {
+            min(210, max(125, (135 * scale).rounded()))
+        }
+
+        private func targetDividerPosition(totalHeight: CGFloat) -> CGFloat {
+            let minBottom = bottomItem.minimumThickness
+            let maxBottom = max(minBottom, totalHeight - topItem.minimumThickness)
+            let saved = UserDefaults.standard.double(forKey: Self.savedHeightKey)
+            let desiredBottomHeight: CGFloat
+            if saved >= 80 {
+                desiredBottomHeight = min(maxBottom, max(minBottom, CGFloat(saved)))
+            } else {
+                desiredBottomHeight = min(maxBottom, max(minBottom, totalHeight * (1.0 - initialFraction)))
+            }
+            return (totalHeight - desiredBottomHeight).rounded()
+        }
+
+        private func applySplitPositionIfPossible() {
+            let totalH = splitView.bounds.height
+            guard totalH > 300, !bottomItem.isCollapsed else { return }
+            isApplyingProgrammaticSplit = true
+            let targetY = targetDividerPosition(totalHeight: totalH)
+            splitView.setPosition(targetY, ofDividerAt: 0)
+            isApplyingProgrammaticSplit = false
+        }
+
         override func viewDidLayout() {
             super.viewDidLayout()
             if !didApplyInitialSplit && splitView.bounds.height > 300 && !bottomItem.isCollapsed {
                 didApplyInitialSplit = true
-                let targetY = (splitView.bounds.height * initialFraction).rounded()
-                splitView.setPosition(targetY, ofDividerAt: 0)
+                applySplitPositionIfPossible()
             }
         }
 
-        func update(top: T, bottom: B, showBottom: Bool) {
-            topHost.rootView = top
-            bottomHost.rootView = bottom
+        override func splitViewDidResizeSubviews(_ notification: Notification) {
+            super.splitViewDidResizeSubviews(notification)
+            guard didApplyInitialSplit,
+                  !isApplyingProgrammaticSplit,
+                  !bottomItem.isCollapsed,
+                  splitView.bounds.height > 300,
+                  splitView.arrangedSubviews.count == 2 else { return }
+            let bottomHeight = splitView.arrangedSubviews[1].frame.height
+            if bottomHeight >= bottomItem.minimumThickness - 1 {
+                UserDefaults.standard.set(Double(bottomHeight.rounded()), forKey: Self.savedHeightKey)
+            }
+        }
+
+        func update(showBottom: Bool, uiScale: CGFloat) {
+            let newMin = Self.scaledBottomMinThickness(for: uiScale)
+            if abs(bottomItem.minimumThickness - newMin) > 0.5 {
+                bottomItem.minimumThickness = newMin
+            }
             if bottomItem.isCollapsed == showBottom {
+                isApplyingProgrammaticSplit = true
                 bottomItem.isCollapsed = !showBottom
-                if showBottom && splitView.bounds.height > 300 {
-                    let targetY = (splitView.bounds.height * initialFraction).rounded()
-                    splitView.setPosition(targetY, ofDividerAt: 0)
+                isApplyingProgrammaticSplit = false
+                if showBottom {
+                    didApplyInitialSplit = true
+                    applySplitPositionIfPossible()
                 }
             }
         }
+    }
+}
+
+// MARK: - Dedicated Center Pane (Keeps Code Editor Mounted Across Edit ↔ Execute)
+
+private struct WorkspaceCenterPane: View {
+    @Bindable var workspace: MarsWorkspace
+
+    var body: some View {
+        ZStack {
+            MipsEditorPaneView(workspace: workspace)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .opacity(workspace.mode == .edit ? 1 : 0)
+                .allowsHitTesting(workspace.mode == .edit)
+                .accessibilityHidden(workspace.mode != .edit)
+
+            if workspace.mode == .execute {
+                ExecuteWorkspaceView(workspace: workspace)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: workspace.mode) { _, newMode in
+            if newMode != .edit,
+               let win = NSApp.keyWindow,
+               win.firstResponder is NSTextView {
+                win.makeFirstResponder(nil)
+            }
+        }
+    }
+}
+
+// MARK: - Isolated Status Bar (Avoids Invalidating MainWorkspaceView on Cursor/PC Ticks)
+
+private struct WorkspaceStatusBarView: View {
+    @Bindable var workspace: MarsWorkspace
+
+    private var theme: MarsTheme { workspace.activeTheme }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(workspace.backendReady ? workspace.statusBadgeColor : .red)
+                    .frame(width: 7, height: 7)
+                Text(workspace.backendReady ? workspace.statusHeadline : "Engine Offline")
+                    .font(workspace.uiFont(11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .layoutPriority(3)
+
+            if workspace.settings.suggestionMode == .smart {
+                let counts = workspace.liveDiagnosticCounts
+                Divider().frame(height: 12)
+                HStack(spacing: 6) {
+                    Label("\(counts.errors)", systemImage: "xmark.octagon.fill")
+                        .foregroundStyle(counts.errors > 0 ? .red : .secondary)
+                    Label("\(counts.warnings)", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(counts.warnings > 0 ? .orange : .secondary)
+                    if counts.hints > 0 {
+                        Label("\(counts.hints)", systemImage: "lightbulb.fill")
+                            .foregroundStyle(.cyan)
+                    }
+                }
+                .font(workspace.uiFont(11))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+            }
+
+            if workspace.executionState.assembled {
+                Divider().frame(height: 12)
+                Text("PC \(MarsFormat.hex32(workspace.executionState.pc))")
+                    .font(workspace.monoFont(11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+
+                Text("Inst: \(workspace.executionState.telemetry.totalInstructions)")
+                    .font(workspace.monoFont(11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+            }
+
+            Spacer(minLength: 8)
+
+            if !workspace.autoSaveStatusText.isEmpty {
+                Label(workspace.autoSaveStatusText, systemImage: "checkmark.icloud")
+                    .font(workspace.uiFont(11))
+                    .foregroundStyle(.green)
+                    .lineLimit(1)
+                    .layoutPriority(2)
+            } else if workspace.settings.autoSaveEnabled {
+                Text("Auto-Save")
+                    .font(workspace.uiFont(10.5))
+                    .foregroundStyle(theme.mutedTextColor)
+                    .lineLimit(1)
+                    .layoutPriority(0)
+            }
+
+            Divider().frame(height: 12)
+            Text(workspace.executionState.memoryMap.name)
+                .font(workspace.uiFont(11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+
+            if let doc = workspace.activeDocument, workspace.mode == .edit {
+                Divider().frame(height: 12)
+                Text("Ln \(doc.cursorLine), Col \(doc.cursorColumn)")
+                    .font(workspace.monoFont(11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(3)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(theme.surfaceColor)
+    }
+}
+
+// MARK: - Redesigned Theme & FX Toolbar Popover
+
+private enum ThemeFXPopoverTab: String, CaseIterable, Identifiable {
+    case themes = "Themes"
+    case cursorFX = "Cursor & FX"
+    var id: String { rawValue }
+}
+
+private struct ThemeMiniPreviewCard: View {
+    let candidate: MarsTheme
+    let isSelected: Bool
+    let badgeText: String?
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 0) {
+                // Top accent bar
+                Rectangle()
+                    .fill(candidate.accentColor)
+                    .frame(height: 2.5)
+
+                // Miniature code editor preview
+                HStack(spacing: 0) {
+                    // Gutter strip
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text("1")
+                        Text("2")
+                        Text("3")
+                    }
+                    .font(.system(size: 7.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(candidate.mutedTextColor.opacity(0.7))
+                    .frame(width: 17, alignment: .trailing)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 6)
+                    .background(candidate.gutterColor)
+
+                    // 3 crisp syntax-colored code lines
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 4) {
+                            Text(".text")
+                                .foregroundStyle(candidate.directiveColor)
+                            Text("main:")
+                                .foregroundStyle(candidate.labelColor)
+                        }
+                        HStack(spacing: 3) {
+                            Text("addi")
+                                .foregroundStyle(candidate.opcodeColor)
+                            Text("$t0,")
+                                .foregroundStyle(candidate.registerColor)
+                            Text("42")
+                                .foregroundStyle(candidate.numberColor)
+                        }
+                        Text("# mips code")
+                            .foregroundStyle(candidate.commentColor)
+                    }
+                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(candidate.canvasColor)
+
+                // Footer: Theme name + Custom/Modified pill + checkmark
+                HStack(spacing: 5) {
+                    Text(candidate.name)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(candidate.textColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 2)
+
+                    if let badgeText {
+                        Text(badgeText)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(candidate.accentColor)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(candidate.accentColor.opacity(0.16), in: Capsule())
+                    }
+
+                    if isSelected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(candidate.accentColor)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(candidate.surfaceColor)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        isSelected ? candidate.accentColor : Color.white.opacity(0.13),
+                        lineWidth: isSelected ? 1.75 : 1
+                    )
+            )
+            .shadow(color: isSelected ? candidate.accentColor.opacity(0.22) : .clear, radius: 5, y: 1)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(candidate.name) theme\(isSelected ? ", selected" : "")")
+        .help(candidate.tagline)
+    }
+}
+
+private struct ThemeAndFXPopoverView: View {
+    @Bindable var workspace: MarsWorkspace
+    @Environment(\.openSettings) private var openSettings
+    @ViewState private var selectedTab: ThemeFXPopoverTab = .themes
+
+    private var theme: MarsTheme { workspace.activeTheme }
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Label("Appearance & FX", systemImage: "paintpalette.fill")
+                    .font(.headline)
+                Spacer()
+                Picker("Section", selection: $selectedTab) {
+                    ForEach(ThemeFXPopoverTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 184)
+            }
+
+            if selectedTab == .themes {
+                themesTabContent
+            } else {
+                cursorAndFXTabContent
+            }
+        }
+        .padding(16)
+        .frame(width: 424)
+        .preferredColorScheme(.dark)
+        .tint(theme.accentColor)
+    }
+
+    private var themesTabContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !workspace.customThemes.isEmpty {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text("My Custom Themes")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            LazyVGrid(columns: gridColumns, spacing: 10) {
+                                ForEach(workspace.customThemes) { t in
+                                    ThemeMiniPreviewCard(
+                                        candidate: t,
+                                        isSelected: workspace.settings.themeId == t.id,
+                                        badgeText: "Custom"
+                                    ) {
+                                        workspace.selectTheme(id: t.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("Built-In Themes")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        LazyVGrid(columns: gridColumns, spacing: 10) {
+                            ForEach(workspace.builtInThemes) { t in
+                                let modified = workspace.isBuiltInThemeModified(t.id)
+                                ThemeMiniPreviewCard(
+                                    candidate: t,
+                                    isSelected: workspace.settings.themeId == t.id,
+                                    badgeText: modified ? "Modified" : nil
+                                ) {
+                                    workspace.selectTheme(id: t.id)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .frame(maxHeight: 344)
+
+            Divider()
+
+            Button {
+                workspace.requestedSettingsTab = "themes"
+                workspace.showThemeFXPopover = false
+                openSettings()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "slider.horizontal.3")
+                    Text("Customize in Theme Studio…")
+                        .fontWeight(.semibold)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(theme.accentButtonForegroundColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                .background(theme.accentColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Open Theme Studio in Settings to edit colors, duplicate, or import/export JSON themes")
+        }
+    }
+
+    private var cursorAndFXTabContent: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Cursor Shape")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Cursor Shape", selection: Binding(
+                    get: { workspace.settings.cursorStyle },
+                    set: {
+                        workspace.settings.cursorStyle = $0
+                        workspace.saveEditorPreferences()
+                    }
+                )) {
+                    ForEach(MarsCursorStyle.allCases) { style in
+                        Text(style.shortLabel).tag(style)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Cursor Animation")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Picker("Cursor Animation", selection: Binding(
+                    get: { workspace.settings.cursorBlinkMode },
+                    set: {
+                        workspace.settings.cursorBlinkMode = $0
+                        workspace.saveEditorPreferences()
+                    }
+                )) {
+                    ForEach(MarsCursorBlinkMode.allCases) { blink in
+                        Text(blink.displayName).tag(blink)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Typing & Cursor Effects", isOn: editorPrefBinding(\.typingEffectsEnabled))
+                    .font(.callout.weight(.medium))
+
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), alignment: .leading),
+                        GridItem(.flexible(), alignment: .leading)
+                    ],
+                    spacing: 7
+                ) {
+                    Toggle("Smooth Cursor", isOn: editorPrefBinding(\.smoothCursorEnabled))
+                    Toggle("Comet Trail", isOn: editorPrefBinding(\.cursorTrailEnabled))
+                        .disabled(!workspace.settings.smoothCursorEnabled)
+                    Toggle("Keystroke Glow", isOn: editorPrefBinding(\.keystrokeGlowEnabled))
+                    Toggle("Active Line Glow", isOn: editorPrefBinding(\.activeLineGlowEnabled))
+                }
+                .font(.caption)
+                .disabled(!workspace.settings.typingEffectsEnabled)
+            }
+
+            Divider()
+
+            HStack {
+                Text("Suggestions")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Picker("Suggestions", selection: Binding(
+                    get: { workspace.settings.suggestionMode },
+                    set: {
+                        workspace.settings.suggestionMode = $0
+                        workspace.saveEditorPreferences(rerunLiveAnalysis: true)
+                    }
+                )) {
+                    ForEach(MipsSuggestionMode.allCases) { m in
+                        Text(m.shortLabel).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+
+            Toggle("Auto-Save Files Automatically", isOn: editorPrefBinding(\.autoSaveEnabled))
+                .font(.callout)
+        }
+    }
+
+    private func editorPrefBinding(_ kp: WritableKeyPath<MarsSettingsModel, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { workspace.settings[keyPath: kp] },
+            set: { val in
+                workspace.settings[keyPath: kp] = val
+                workspace.saveEditorPreferences()
+            }
+        )
     }
 }
 
@@ -83,10 +593,16 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
 public struct MainWorkspaceView: View {
     @Bindable var workspace: MarsWorkspace
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
+    @ViewState private var pendingPopupInputId: Int? = nil
+    @ViewState private var pendingDialogId: Int? = nil
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
+
+    // Note: MainWindowConfigurator in MarsAppMain.swift installs MainWindowCloseGuard
+    // via MarsWindowRegistry.shared.attach(to:) to guard dirty tabs on close without double-installing.
 
     public var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
@@ -97,35 +613,41 @@ public struct MainWorkspaceView: View {
                     backendErrorBanner(backendErr)
                 }
 
-                ProportionalVSplitView(showBottom: workspace.showConsole, initialTopFraction: 0.74) {
-                    Group {
-                        if workspace.mode == .edit {
-                            MipsEditorPaneView(workspace: workspace)
-                        } else {
-                            ExecuteWorkspaceView(workspace: workspace)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ProportionalVSplitView(
+                    showBottom: workspace.showConsole,
+                    uiScale: s,
+                    initialTopFraction: 0.74
+                ) {
+                    WorkspaceCenterPane(workspace: workspace)
                 } bottom: {
                     ConsoleDrawerView(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
                 Divider()
-                bottomStatusBar
+                WorkspaceStatusBarView(workspace: workspace)
             }
             .background(theme.canvasColor)
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty else { return false }
+            workspace.handleDroppedURLs(urls)
+            return true
         }
         .inspector(isPresented: $workspace.showInspector) {
             RegistersInspectorView(workspace: workspace)
                 .inspectorColumnWidth(
-                    min: max(225, 240 * s),
-                    ideal: max(265, 280 * s),
-                    max: max(350, 410 * s)
+                    min: min(320, max(250, 255 * s)),
+                    ideal: min(380, max(285, 290 * s)),
+                    max: max(400, 460 * s)
                 )
         }
-        .navigationTitle(workspace.activeDocument?.displayName ?? "MARS")
-        .navigationSubtitle(workspace.mode == .edit ? "\(theme.name) • \(workspace.settings.suggestionMode.shortLabel)" : "Execute • \(workspace.statusHeadline)")
+        .navigationTitle(workspace.activeDocument?.displayName ?? "Untitled")
+        .navigationSubtitle(
+            workspace.mode == .edit
+                ? "\(theme.name) • \(workspace.settings.suggestionMode.shortLabel)"
+                : "Execute • \(workspace.statusHeadline)"
+        )
         .preferredColorScheme(.dark)
         .tint(theme.accentColor)
         .overlay {
@@ -135,7 +657,7 @@ public struct MainWorkspaceView: View {
                     .zIndex(100)
             }
         }
-        .animation(.easeOut(duration: 0.22), value: workspace.showOnboardingTour)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: workspace.showOnboardingTour)
         .toolbar {
             // Leading: Mode Switcher (Edit / Execute)
             ToolbarItem(placement: .navigation) {
@@ -151,7 +673,7 @@ public struct MainWorkspaceView: View {
 
             ToolbarSpacer(.fixed)
 
-            // Center / Principal: Assemble & Execution Transport Cluster (Liquid Glass!)
+            // Center / Principal: Assemble & Execution Transport Cluster
             ToolbarItemGroup(placement: .principal) {
                 Button {
                     Task { await workspace.assembleActiveDocument() }
@@ -160,7 +682,7 @@ public struct MainWorkspaceView: View {
                 }
                 .help("Assemble Current File (F3 / ⌘B)")
                 .accessibilityLabel("Assemble Program")
-                .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.executionState.running)
+                .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
 
                 Button {
                     Task { await workspace.runProgram() }
@@ -196,7 +718,7 @@ public struct MainWorkspaceView: View {
                 }
                 .help("Undo Last Instruction Step (F8 / ⇧⌘')")
                 .accessibilityLabel("Step Backward")
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running || !workspace.executionState.canBackstep)
+                .disabled(!workspace.executionState.assembled || workspace.executionState.running || !workspace.executionState.canBackstep || workspace.isSimulatorCommandInFlight)
 
                 Button {
                     Task { await workspace.stopExecution() }
@@ -214,13 +736,13 @@ public struct MainWorkspaceView: View {
                 }
                 .help("Reset Memory and Registers (F12 / ⇧⌘R)")
                 .accessibilityLabel("Reset Simulator")
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running)
+                .disabled(!workspace.executionState.assembled || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
             }
 
             ToolbarSpacer(.fixed)
 
-            // Clear UI Scale Button + Theme/Cursor/FX Quick Popover + Run Speed
-            ToolbarItemGroup(placement: .automatic) {
+            // Standalone UI Scale control (kept separate from icon-only glass group per HIG)
+            ToolbarItem(placement: .automatic) {
                 Button {
                     workspace.showScalePopover.toggle()
                 } label: {
@@ -231,21 +753,24 @@ public struct MainWorkspaceView: View {
                     }
                     .padding(.horizontal, 4)
                 }
-                .help("Scale Entire Interface & Pick Font (⌘+ / ⌘- / ⌘0)")
+                .help("Scale Entire Interface & Pick Font — Current: \(workspace.uiScalePercentText) (⌘+ / ⌘- / ⌘0)")
                 .accessibilityLabel("UI Scale \(workspace.uiScalePercentText)")
                 .popover(isPresented: $workspace.showScalePopover, arrowEdge: .bottom) {
                     scaleAndFontPopoverContent
                 }
+            }
 
+            // Icon-only Appearance & Run Speed Cluster
+            ToolbarItemGroup(placement: .automatic) {
                 Button {
                     workspace.showThemeFXPopover.toggle()
                 } label: {
                     Label("Themes & Typing FX", systemImage: "paintpalette.fill")
                 }
-                .help("Dark Themes, Cursor Style, Typing FX, Smart IDE & Auto-Save")
+                .help("Dark Themes, Theme Studio, Cursor Style & Typing FX")
                 .accessibilityLabel("Themes and Typing Effects")
                 .popover(isPresented: $workspace.showThemeFXPopover, arrowEdge: .bottom) {
-                    themeAndFXPopoverContent
+                    ThemeAndFXPopoverView(workspace: workspace)
                 }
 
                 Button {
@@ -345,16 +870,34 @@ public struct MainWorkspaceView: View {
                 .preferredColorScheme(.dark)
                 .tint(theme.accentColor)
         }
-        .sheet(item: $workspace.popupInputRequest) { req in
+        .sheet(item: $workspace.popupInputRequest, onDismiss: {
+            if let reqId = pendingPopupInputId {
+                pendingPopupInputId = nil
+                workspace.submitInput(requestId: reqId, value: nil, cancelled: true)
+            }
+        }) { req in
             SyscallPopupInputSheet(request: req) { val, cancelled in
+                pendingPopupInputId = nil
                 workspace.submitInput(requestId: req.requestId, value: val, cancelled: cancelled)
+            }
+            .onAppear {
+                pendingPopupInputId = req.requestId
             }
             .preferredColorScheme(.dark)
             .tint(theme.accentColor)
         }
-        .sheet(item: $workspace.activeDialogRequest) { req in
+        .sheet(item: $workspace.activeDialogRequest, onDismiss: {
+            if let reqId = pendingDialogId {
+                pendingDialogId = nil
+                workspace.submitDialog(requestId: reqId, value: nil, cancelled: true, buttonIndex: 2)
+            }
+        }) { req in
             SyscallDialogSheet(request: req) { val, cancelled, btn in
+                pendingDialogId = nil
                 workspace.submitDialog(requestId: req.requestId, value: val, cancelled: cancelled, buttonIndex: btn)
+            }
+            .onAppear {
+                pendingDialogId = req.requestId
             }
             .preferredColorScheme(.dark)
             .tint(theme.accentColor)
@@ -377,6 +920,7 @@ public struct MainWorkspaceView: View {
             HStack(spacing: 6) {
                 Button { workspace.zoomOut() } label: { Image(systemName: "minus") }
                     .buttonStyle(.bordered)
+                    .accessibilityLabel("Decrease UI Scale")
                 Slider(
                     value: Binding(
                         get: { workspace.settings.uiScale },
@@ -387,6 +931,7 @@ public struct MainWorkspaceView: View {
                 )
                 Button { workspace.zoomIn() } label: { Image(systemName: "plus") }
                     .buttonStyle(.bordered)
+                    .accessibilityLabel("Increase UI Scale")
             }
 
             HStack(spacing: 4) {
@@ -410,7 +955,10 @@ public struct MainWorkspaceView: View {
                     .foregroundStyle(.secondary)
                 Picker("Font Family", selection: Binding(
                     get: { workspace.settings.editorFontFamily },
-                    set: { workspace.settings.editorFontFamily = $0; workspace.syncBackendSettings() }
+                    set: {
+                        workspace.settings.editorFontFamily = $0
+                        workspace.saveEditorPreferences()
+                    }
                 )) {
                     ForEach(MarsFonts.availableMonospaceFamilies, id: \.self) { fam in
                         Text(fam)
@@ -433,121 +981,6 @@ public struct MainWorkspaceView: View {
         }
         .padding(16)
         .frame(width: 372)
-        .preferredColorScheme(.dark)
-        .tint(theme.accentColor)
-    }
-
-    // MARK: - Dark Themes, Cursor & Typing FX Quick Popover
-
-    private var themeAndFXPopoverContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label("Dark Themes & Typing FX", systemImage: "paintpalette.fill")
-                    .font(.headline)
-                Spacer()
-            }
-
-            // 7 All-Dark Theme Swatches
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 6) {
-                ForEach(MarsTheme.all) { t in
-                    let sel = (workspace.settings.themeId == t.id)
-                    Button {
-                        workspace.settings.themeId = t.id
-                        workspace.syncBackendSettings()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(t.accentColor)
-                                .frame(width: 9, height: 9)
-                            Text(t.name)
-                                .font(.system(size: 11.5, weight: sel ? .semibold : .regular))
-                                .lineLimit(1)
-                            Spacer(minLength: 2)
-                            if sel {
-                                Image(systemName: "checkmark")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(t.accentColor)
-                            }
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(t.canvasColor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(sel ? t.accentColor : Color.white.opacity(0.12), lineWidth: sel ? 1.5 : 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Divider()
-
-            // Cursor Style Picker (compact labels so segmented control fits cleanly!)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Cursor Style")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Cursor", selection: Binding(
-                    get: { workspace.settings.cursorStyle },
-                    set: { workspace.settings.cursorStyle = $0; workspace.syncBackendSettings() }
-                )) {
-                    ForEach(MarsCursorStyle.allCases) { style in
-                        Text(style.shortLabel).tag(style)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(maxWidth: .infinity)
-            }
-
-            // Individual Typing FX Toggles (aligned 2-column grid)
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Typing & Cursor Effects", isOn: settingsBinding(\.typingEffectsEnabled))
-                    .font(.callout.weight(.medium))
-
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), alignment: .leading),
-                        GridItem(.flexible(), alignment: .leading)
-                    ],
-                    spacing: 6
-                ) {
-                    Toggle("Smooth Cursor", isOn: settingsBinding(\.smoothCursorEnabled))
-                    Toggle("Comet Trail", isOn: settingsBinding(\.cursorTrailEnabled))
-                    Toggle("Keystroke Glow", isOn: settingsBinding(\.keystrokeGlowEnabled))
-                    Toggle("Active Line Glow", isOn: settingsBinding(\.activeLineGlowEnabled))
-                }
-                .font(.caption)
-                .disabled(!workspace.settings.typingEffectsEnabled)
-            }
-
-            Divider()
-
-            // Suggestions Mode & Auto-Save quick toggles
-            HStack {
-                Text("Suggestions")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Suggestions", selection: Binding(
-                    get: { workspace.settings.suggestionMode },
-                    set: { workspace.settings.suggestionMode = $0; workspace.syncBackendSettings() }
-                )) {
-                    ForEach(MipsSuggestionMode.allCases) { m in
-                        Text(m.shortLabel).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-            }
-
-            Toggle("Auto-Save Files Automatically", isOn: settingsBinding(\.autoSaveEnabled))
-                .font(.callout)
-        }
-        .padding(16)
-        .frame(width: 364)
         .preferredColorScheme(.dark)
         .tint(theme.accentColor)
     }
@@ -603,8 +1036,11 @@ public struct MainWorkspaceView: View {
                 .font(workspace.uiFont(12.5))
                 .lineLimit(2)
             Spacer()
-            Button("Retry Backend") {
+            Button {
                 workspace.bootBackend()
+            } label: {
+                Text("Retry Backend")
+                    .foregroundStyle(theme.accentButtonForegroundColor)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
@@ -612,83 +1048,5 @@ public struct MainWorkspaceView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.red.opacity(0.16))
-    }
-
-    private var bottomStatusBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(workspace.backendReady ? workspace.statusBadgeColor : .red)
-                    .frame(width: 7, height: 7)
-                Text(workspace.backendReady ? workspace.statusHeadline : "Engine Offline")
-                    .font(workspace.uiFont(11.5, weight: .medium))
-            }
-
-            if workspace.settings.suggestionMode == .smart {
-                let errCount = workspace.liveDiagnostics.filter { $0.severity == .error }.count
-                let warnCount = workspace.liveDiagnostics.filter { $0.severity == .warning }.count
-                let hintCount = workspace.liveDiagnostics.filter { $0.severity == .hint }.count
-                Divider().frame(height: 12)
-                HStack(spacing: 6) {
-                    Label("\(errCount)", systemImage: "xmark.octagon.fill")
-                        .foregroundStyle(errCount > 0 ? .red : .secondary)
-                    Label("\(warnCount)", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(warnCount > 0 ? .orange : .secondary)
-                    if hintCount > 0 {
-                        Label("\(hintCount)", systemImage: "lightbulb.fill")
-                            .foregroundStyle(.cyan)
-                    }
-                }
-                .font(workspace.uiFont(11))
-            }
-
-            if workspace.executionState.assembled {
-                Divider().frame(height: 12)
-                Text("PC \(MarsFormat.hex32(workspace.executionState.pc))")
-                    .font(workspace.monoFont(11))
-                    .foregroundStyle(.secondary)
-
-                Text("Executed: \(workspace.executionState.telemetry.totalInstructions)")
-                    .font(workspace.monoFont(11))
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            if !workspace.autoSaveStatusText.isEmpty {
-                Label(workspace.autoSaveStatusText, systemImage: "checkmark.icloud")
-                    .font(workspace.uiFont(11))
-                    .foregroundStyle(.green)
-            } else if workspace.settings.autoSaveEnabled {
-                Text("Auto-Save On")
-                    .font(workspace.uiFont(10.5))
-                    .foregroundStyle(.tertiary)
-            }
-
-            Divider().frame(height: 12)
-            Text("Mem: \(workspace.executionState.memoryMap.name)")
-                .font(workspace.uiFont(11))
-                .foregroundStyle(.secondary)
-
-            if let doc = workspace.activeDocument, workspace.mode == .edit {
-                Divider().frame(height: 12)
-                Text("Ln \(doc.cursorLine), Col \(doc.cursorColumn)")
-                    .font(workspace.monoFont(11))
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(theme.surfaceColor)
-    }
-
-    private func settingsBinding(_ kp: WritableKeyPath<MarsSettingsModel, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { workspace.settings[keyPath: kp] },
-            set: { val in
-                workspace.settings[keyPath: kp] = val
-                workspace.syncBackendSettings()
-            }
-        )
     }
 }

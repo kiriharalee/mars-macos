@@ -1,10 +1,11 @@
 import SwiftUI
 import AppKit
 
-// MARK: - Interactive First-Launch macOS 27 Liquid Glass Onboarding Tour
+// MARK: - Interactive First-Launch macOS 26 Liquid Glass Onboarding Tour
 
 public struct OnboardingTourOverlay: View {
     @Bindable var workspace: MarsWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var stepIndex: Int {
@@ -13,7 +14,7 @@ public struct OnboardingTourOverlay: View {
     }
 
     private struct TourFeatureRow: Identifiable {
-        let id = UUID()
+        var id: String { title }
         let symbol: String
         let badge: String?
         let title: String
@@ -38,31 +39,31 @@ public struct OnboardingTourOverlay: View {
         case rightAndBottomDebug
     }
 
-    private let steps: [TourStep] = [
+    private static let steps: [TourStep] = [
         TourStep(
             id: 0,
             eyebrow: "WELCOME TO MARS FOR MACOS",
             title: "MIPS Assembly & Runtime Simulator",
-            summary: "Write, assemble, step through, and visualize 32-bit MIPS assembly natively on Apple Silicon — powered by the official MARS 4.5 engine with full instruction, syscall, memory, and tool compatibility.",
+            summary: "Write, assemble, step through, and visualize 32-bit MIPS assembly natively on Apple Silicon — powered by the official MARS 4.5 engine with zero external Java dependencies.",
             pointerEdge: .centerWelcome,
             pointerLabel: "",
             features: [
-                TourFeatureRow(symbol: "cpu", badge: "MARS 4.5", title: "100% Official MARS Compatibility", detail: "Supports all 155 basic & 388 pseudo-instructions, macros, syscalls (1–59), memory maps, and dump formats."),
-                TourFeatureRow(symbol: "sparkles", badge: "Smart IDE", title: "VS Code-Style Live Bug Checks", detail: "Catches register typos, misaligned lw/sw, $zero writes, and missing labels in real time — or switch to Original MARS mode anytime."),
-                TourFeatureRow(symbol: "bolt.fill", badge: "arm64", title: "Built for Apple Silicon & ProMotion", detail: "120Hz smooth cursor animations, incremental syntax highlighting, off-main-thread analysis, and GPU-accelerated hardware tools.")
+                TourFeatureRow(symbol: "cpu", badge: "MARS 4.5", title: "100% Official MARS Compatibility", detail: "Supports all 155 basic & 388 pseudo-instructions, macros, syscalls (1–60), memory maps, dump formats, and classic Java tools — with a self-contained bundled runtime."),
+                TourFeatureRow(symbol: "sparkles", badge: "Smart IDE", title: "Live Bug Checks & Classic Tab Autocomplete", detail: "Catches register typos, misaligned lw/sw, $zero writes, and stack issues in real time, with inline cursor suggestions you accept via Tab."),
+                TourFeatureRow(symbol: "bolt.fill", badge: "arm64", title: "Built for Apple Silicon & ProMotion", detail: "GPU-accelerated cursor animations with 0% idle CPU, incremental syntax highlighting, off-main-thread analysis, and live hardware tools.")
             ]
         ),
         TourStep(
             id: 1,
             eyebrow: "STEP 1 OF 4 • EDITOR & SIDEBAR",
             title: "Code Editor, Smart IDE & Auto-Save",
-            summary: "Manage files and tools in the left sidebar, open multiple tabs with starter templates (+), and choose between Smart IDE diagnostics or classic Original MARS suggestions.",
+            summary: "Manage files and tools in the left sidebar, open multiple tabs with starter templates (+), and press Tab to accept the best inline suggestion.",
             pointerEdge: .topLeftEditor,
             pointerLabel: "Sidebar, Tabs, Smart IDE & Auto-Save pills",
             features: [
-                TourFeatureRow(symbol: "sidebar.left", badge: "Left", title: "Project Files, Symbols & Breakpoints", detail: "Browse open tabs, open a project folder (⇧⌘O), jump to assembled labels, manage breakpoints, and launch hardware tools."),
-                TourFeatureRow(symbol: "sparkles", badge: "Tab Bar", title: "Smart IDE vs. Original MARS", detail: "Click the mode pill on the right of the tab bar to toggle live squiggles & 1-click Quick Fixes vs. classic MARS completions."),
-                TourFeatureRow(symbol: "checkmark.circle.fill", badge: "Tab Bar", title: "Auto-Save & Find/Replace", detail: "Enable Auto-Save to save opened files while typing. Press ⌘F for Find & Replace, ⌘L for Go to Line, or + for MIPS templates.")
+                TourFeatureRow(symbol: "sidebar.left", badge: "Left", title: "Project Files, Symbols & Breakpoints", detail: "Browse open tabs, drag-and-drop .asm files or folders, jump to assembled labels, manage breakpoints, and launch hardware tools."),
+                TourFeatureRow(symbol: "sparkles", badge: "Tab ⇥", title: "Classic Inline Autocomplete & Quick Fixes", detail: "Type any opcode, directive, $register, or label and press Tab to insert the top match — or switch between Smart IDE and Original MARS anytime."),
+                TourFeatureRow(symbol: "checkmark.circle.fill", badge: "⌘/ • ⌘F", title: "Auto-Save, Toggle Comment & Find/Replace", detail: "Auto-save keeps files synced cleanly. Use ⌘/ to comment lines, Tab/Shift-Tab to indent blocks, ⌘F for Find & Replace, and ⌘L for Go to Line.")
             ]
         ),
         TourStep(
@@ -73,21 +74,21 @@ public struct OnboardingTourOverlay: View {
             pointerEdge: .topCenterTransport,
             pointerLabel: "Edit / Execute Switch & Execution Transport",
             features: [
-                TourFeatureRow(symbol: "hammer.fill", badge: "F3 / ⌘B", title: "Assemble Current Program", detail: "Compiles your MIPS source into machine code and switches to the Execute debugger (errors link directly to the line)."),
-                TourFeatureRow(symbol: "play.fill", badge: "F5 / ⌘R", title: "Go (Run), Pause (F9) & Stop (F11)", detail: "Run at unlimited speed or slow down with the Run Speed gauge to watch registers and memory animate instruction-by-instruction."),
-                TourFeatureRow(symbol: "arrow.forward.to.line", badge: "F7 / F8", title: "Step Forward, Backstep & Reset (F12)", detail: "Step one instruction forward (F7), undo the last instruction with Backstep (F8), or reset memory and registers cleanly (F12).")
+                TourFeatureRow(symbol: "hammer.fill", badge: "F3 / ⌘B", title: "Assemble Current Program", detail: "Compiles your MIPS source into machine code and switches to the Execute debugger while preserving your editor Undo history and scroll position."),
+                TourFeatureRow(symbol: "play.fill", badge: "F5 / ⌘R", title: "Go (Run), Pause (⌥⌘P / F9) & Stop (⌘. / F11)", detail: "Run at unlimited speed or slow down with the Run Speed gauge to watch registers, memory, and hardware tools update live."),
+                TourFeatureRow(symbol: "arrow.forward.to.line", badge: "F7 / F8", title: "Step Forward, Backstep & Reset (⇧⌘R / F12)", detail: "Step one instruction forward (F7), undo the last instruction with Backstep (F8), or reset memory and registers cleanly (F12).")
             ]
         ),
         TourStep(
             id: 3,
             eyebrow: "STEP 3 OF 4 • PERSONALIZATION",
-            title: "UI Scale, Fonts, Dark Themes & Typing FX",
-            summary: "Tailor the workspace to your screen and eyes without breaking layouts — every control lives one click away in the top-right toolbar.",
+            title: "Theme Studio, Fonts, Scale & Typing FX",
+            summary: "Pick a dark theme preview, tweak any syntax or surface color in Theme Studio, or create your own custom themes from scratch.",
             pointerEdge: .topRightCustomize,
-            pointerLabel: "Scale (AA 100%), Themes/FX Palette & Speed",
+            pointerLabel: "Scale (⌘= / ⌘-), Theme Selector & Speed",
             features: [
-                TourFeatureRow(symbol: "textformat.size", badge: "⌘+ / ⌘-", title: "Global UI Scale (85%–150%) & Font Picker", detail: "Click 'AA 100%' to scale the entire app cleanly and pick any installed macOS monospace font (SF Mono, JetBrains Mono, Menlo, etc.)."),
-                TourFeatureRow(symbol: "paintpalette.fill", badge: "7 Dark", title: "All-Dark Liquid Glass Themes & Cursor FX", detail: "Switch between 7 dark themes, pick Bar / Pill / Block / Underline cursors, and toggle 120Hz smooth cursor, comet trail & keystroke glow."),
+                TourFeatureRow(symbol: "paintpalette.fill", badge: "Custom", title: "Theme Selector & Live Theme Studio", detail: "Preview themes with real code thumbnails, adjust any built-in color with 1-click Reset, or create, duplicate, and share custom JSON themes."),
+                TourFeatureRow(symbol: "textformat.size", badge: "⌘= / ⌘-", title: "Global UI Scale (85%–150%) & Font Picker", detail: "Scale the entire workspace cleanly and pick any installed macOS monospace font (SF Mono, JetBrains Mono, Fira Code, Menlo, etc.)."),
                 TourFeatureRow(symbol: "gauge.with.dots.needle.67percent", badge: "Speed", title: "Live Simulation Speed Control", detail: "Slide from 0.05 inst/sec up to Max Speed to inspect animated execution, loops, and hardware displays in real time.")
             ]
         ),
@@ -95,38 +96,46 @@ public struct OnboardingTourOverlay: View {
             id: 4,
             eyebrow: "STEP 4 OF 4 • DEBUGGING & HARDWARE TOOLS",
             title: "Registers, Memory, Console & Tools",
-            summary: "Inspect every bit of the MIPS CPU, edit live memory or registers inline, and connect native macOS hardware simulators.",
+            summary: "Inspect every bit of the MIPS CPU, jump to labels or registers in memory, edit values inline, and connect native macOS hardware simulators.",
             pointerEdge: .rightAndBottomDebug,
-            pointerLabel: "Tools, Reference (F1), Registers & Console",
+            pointerLabel: "Tools, Reference (F1) & Registers",
             features: [
-                TourFeatureRow(symbol: "sidebar.right", badge: "⌥⌘I", title: "Live Registers Inspector (GPR, CP1, CP0)", detail: "View & edit $zero–$ra, pc/hi/lo, floating-point pairs + condition flags, and Coprocessor 0. Click the HEX/DEC pill anytime."),
-                TourFeatureRow(symbol: "rectangle.bottomthird.inset.filled", badge: "⇧⌘Y", title: "MARS Messages & Interactive Run I/O", detail: "Read assembler logs, click errors to jump to source, and type stdin directly into Run I/O (or enable Popup Input in Settings)."),
-                TourFeatureRow(symbol: "wrench.and.screwdriver", badge: "Tools", title: "7 Native Tools, Dump Memory & Help (F1)", detail: "Open Bitmap Display, Keyboard/Display MMIO, Digital Lab Sim, IEEE 754 Float, Stats, Cache Sim, Memory Visualizer, or classic MIPS X-Ray.")
+                TourFeatureRow(symbol: "sidebar.right", badge: "⌥⌘I", title: "Live Registers Inspector (GPR, CP1, CP0)", detail: "View ABI role hints, edit $zero–$ra, float/double pairs & condition flags, and see decoded CP0 exception causes at a glance."),
+                TourFeatureRow(symbol: "rectangle.bottomthird.inset.filled", badge: "⇧⌘Y", title: "MARS Messages & Interactive Run I/O", detail: "Click assembler errors to jump directly to source, copy output in one click, and type stdin directly into Run I/O (or Popup Input sheets)."),
+                TourFeatureRow(symbol: "wrench.and.screwdriver", badge: "Tools", title: "7 Native Tools, Dump Memory & Help (F1)", detail: "Open live Bitmap Display, MMIO Keyboard/Display, Digital Lab Sim, Single/Double IEEE 754 Float, Stats, Cache Sim, Memory Visualizer, or classic MARS tools.")
             ]
         )
     ]
 
     private var currentStep: TourStep {
-        steps[max(0, min(steps.count - 1, stepIndex))]
+        Self.steps[max(0, min(Self.steps.count - 1, stepIndex))]
     }
 
     public var body: some View {
-        ZStack {
-            // Subtle dim backdrop so the real workspace stays visible beneath
-            Color.black.opacity(0.46)
-                .ignoresSafeArea()
-                .onTapGesture {} // capture backdrop clicks intentionally
+        GeometryReader { geo in
+            ZStack {
+                // Subtle dim backdrop so the real workspace stays visible beneath
+                Color.black.opacity(0.46)
+                    .ignoresSafeArea()
+                    .onTapGesture {} // capture backdrop clicks intentionally
 
-            // Contextual directional callout pill pointing toward the real UI area
-            contextualPointerOverlay
+                // Contextual directional callout pill pointing toward the real UI area
+                contextualPointerOverlay
 
-            // Centered Frosted Liquid Glass Tour Card
-            tourCard
-                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                // Centered Native Liquid Glass Tour Card with vertical clearance for pills
+                tourCard(maxWidth: min(590, max(360, geo.size.width - 48)), maxHeight: max(360, geo.size.height - 136))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.98)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: stepIndex)
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86), value: stepIndex)
         .preferredColorScheme(.dark)
         .tint(theme.accentColor)
+        .onAppear {
+            if let win = NSApp.keyWindow, win.firstResponder is NSTextView {
+                win.makeFirstResponder(nil)
+            }
+        }
     }
 
     @ViewBuilder
@@ -139,7 +148,7 @@ public struct OnboardingTourOverlay: View {
                 HStack {
                     pointerPill(icon: "arrow.up.left", text: currentStep.pointerLabel)
                         .padding(.leading, 24)
-                        .padding(.top, 14)
+                        .padding(.top, 12)
                     Spacer()
                 }
                 Spacer()
@@ -164,7 +173,7 @@ public struct OnboardingTourOverlay: View {
             VStack {
                 HStack {
                     Spacer()
-                    pointerPill(icon: "arrow.up.right", text: "Tools, Reference (F1) & Registers")
+                    pointerPill(icon: "arrow.up.right", text: currentStep.pointerLabel)
                         .padding(.trailing, 20)
                         .padding(.top, 12)
                 }
@@ -172,7 +181,7 @@ public struct OnboardingTourOverlay: View {
                 HStack {
                     pointerPill(icon: "arrow.down", text: "Console Drawer (MARS Messages & Run I/O)")
                         .padding(.leading, 28)
-                        .padding(.bottom, 18)
+                        .padding(.bottom, 14)
                     Spacer()
                 }
             }
@@ -190,20 +199,16 @@ public struct OnboardingTourOverlay: View {
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 7)
-        .background(
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().fill(Color.black.opacity(0.68)))
-        )
+        .glassEffect(.regular.tint(theme.surfaceColor.opacity(0.65)), in: Capsule())
         .overlay(
             Capsule()
                 .strokeBorder(theme.accentColor.opacity(0.85), lineWidth: 1.4)
         )
-        .shadow(color: theme.accentColor.opacity(0.38), radius: 12, y: 3)
+        .shadow(color: theme.accentColor.opacity(0.32), radius: 10, y: 3)
     }
 
-    private var tourCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private func tourCard(maxWidth: CGFloat, maxHeight: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
             // Header
             HStack(alignment: .top, spacing: 14) {
                 if stepIndex == 0,
@@ -212,7 +217,7 @@ public struct OnboardingTourOverlay: View {
                     Image(nsImage: nsImg)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .frame(width: 58, height: 58)
+                        .frame(width: 56, height: 56)
                         .shadow(color: theme.accentColor.opacity(0.35), radius: 12, y: 4)
                 } else {
                     ZStack {
@@ -226,7 +231,7 @@ public struct OnboardingTourOverlay: View {
                             .font(.system(size: 24, weight: .semibold))
                             .foregroundStyle(theme.accentColor)
                     }
-                    .frame(width: 52, height: 52)
+                    .frame(width: 50, height: 50)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -235,10 +240,10 @@ public struct OnboardingTourOverlay: View {
                         .tracking(0.8)
                         .foregroundStyle(theme.accentColor)
                     Text(currentStep.title)
-                        .font(.system(size: 21, weight: .bold, design: .rounded))
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
                         .foregroundStyle(.primary)
                     Text(currentStep.summary)
-                        .font(.system(size: 13))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -253,67 +258,75 @@ public struct OnboardingTourOverlay: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .help("Close Tour (replay anytime from Help → Welcome & Quick Tour)")
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close Tour")
+                .help("Close Tour (Esc — replay anytime from Help → Welcome & Quick Tour)")
             }
 
-            // Feature callout rows
-            VStack(spacing: 9) {
-                ForEach(currentStep.features) { feat in
-                    HStack(alignment: .top, spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(theme.accentColor.opacity(0.14))
-                            Image(systemName: feat.symbol)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(theme.accentColor)
-                        }
-                        .frame(width: 34, height: 34)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 8) {
-                                Text(feat.title)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                if let badge = feat.badge {
-                                    Text(badge)
-                                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(theme.accentColor)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(theme.accentColor.opacity(0.16), in: Capsule())
-                                }
+            // Feature callout rows (scrollable on compact windows so pointer pills never overlap)
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 9) {
+                    ForEach(currentStep.features) { feat in
+                        HStack(alignment: .top, spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(theme.accentColor.opacity(0.14))
+                                Image(systemName: feat.symbol)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(theme.accentColor)
                             }
-                            Text(feat.detail)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+                            .frame(width: 34, height: 34)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 8) {
+                                    Text(feat.title)
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.primary)
+                                    if let badge = feat.badge {
+                                        Text(badge)
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(theme.accentColor)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(theme.accentColor.opacity(0.16), in: Capsule())
+                                    }
+                                }
+                                Text(feat.detail)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color.white.opacity(0.045))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                        )
                     }
-                    .padding(11)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Color.white.opacity(0.045))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
-                    )
                 }
             }
+            .frame(maxHeight: max(180, maxHeight - 190))
 
             // Footer: step dots + navigation controls
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
-                    ForEach(0..<steps.count, id: \.self) { idx in
+                    ForEach(0..<Self.steps.count, id: \.self) { idx in
                         Button {
                             stepIndex = idx
                         } label: {
                             Capsule()
-                                .fill(idx == stepIndex ? theme.accentColor : Color.white.opacity(0.22))
+                                .fill(idx == stepIndex ? theme.accentColor : Color.white.opacity(0.24))
                                 .frame(width: idx == stepIndex ? 22 : 7, height: 7)
+                                .padding(.vertical, 6)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Go to step \(idx + 1) of \(Self.steps.count)")
+                        .accessibilityValue(idx == stepIndex ? "Current step" : "")
                     }
                 }
 
@@ -329,20 +342,31 @@ public struct OnboardingTourOverlay: View {
                         stepIndex = max(0, stepIndex - 1)
                     }
                     .buttonStyle(.bordered)
+                    .keyboardShortcut(.leftArrow, modifiers: [])
                 }
 
-                if stepIndex < steps.count - 1 {
+                if stepIndex < Self.steps.count - 1 {
                     Button {
-                        stepIndex = min(steps.count - 1, stepIndex + 1)
+                        stepIndex = min(Self.steps.count - 1, stepIndex + 1)
                     } label: {
                         HStack(spacing: 4) {
                             Text(stepIndex == 0 ? "Start Quick Tour" : "Next")
                             Image(systemName: "chevron.right")
                                 .font(.caption.bold())
                         }
+                        .foregroundStyle(theme.accentButtonForegroundColor)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+                    .background(
+                        Button("") {
+                            stepIndex = min(Self.steps.count - 1, stepIndex + 1)
+                        }
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                        .opacity(0)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                    )
                 } else {
                     Button {
                         workspace.completeOnboarding()
@@ -352,6 +376,7 @@ public struct OnboardingTourOverlay: View {
                                 .font(.caption.bold())
                             Text("Start Coding")
                         }
+                        .foregroundStyle(theme.accentButtonForegroundColor)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
@@ -359,16 +384,9 @@ public struct OnboardingTourOverlay: View {
             }
             .padding(.top, 2)
         }
-        .padding(24)
-        .frame(width: 590)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(theme.surfaceColor.opacity(0.76))
-                )
-        )
+        .padding(22)
+        .frame(width: maxWidth)
+        .glassEffect(.regular.tint(theme.surfaceColor.opacity(0.72)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(

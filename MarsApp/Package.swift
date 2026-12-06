@@ -10,8 +10,21 @@ let package = Package(
         .executable(name: "MarsApp", targets: ["MarsApp"])
     ],
     targets: [
+        .target(
+            name: "MarsCore",
+            path: "Sources/MarsCore",
+            swiftSettings: [
+                .unsafeFlags(["-O", "-whole-module-optimization", "-cross-module-optimization"], .when(configuration: .release))
+            ],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("CoreText")
+            ]
+        ),
         .executableTarget(
             name: "MarsApp",
+            dependencies: ["MarsCore"],
             path: "Sources/MarsApp",
             swiftSettings: [
                 .unsafeFlags(["-O", "-whole-module-optimization", "-cross-module-optimization"], .when(configuration: .release))
@@ -23,6 +36,14 @@ let package = Package(
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("UniformTypeIdentifiers"),
                 .unsafeFlags(["-Xlinker", "-dead_strip"], .when(configuration: .release))
+            ]
+        ),
+        .testTarget(
+            name: "MarsCoreTests",
+            dependencies: ["MarsCore"],
+            path: "Tests/MarsCoreTests",
+            swiftSettings: [
+                .unsafeFlags(["-plugin-path", "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"])
             ]
         )
     ]

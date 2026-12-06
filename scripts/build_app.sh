@@ -6,18 +6,21 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/MARS.app"
 CONTENTS="$APP_BUNDLE/Contents"
 
-echo "=== 1/4 Generating macOS Liquid Glass AppIcon ==="
+echo "=== 1/5 Generating macOS Liquid Glass AppIcon ==="
 swift "$ROOT_DIR/scripts/generate_icon.swift" "$ROOT_DIR"
 
-echo "=== 2/4 Building MARS 4.5 Java Backend (mars-backend.jar) ==="
+echo "=== 2/5 Building MARS 4.5 Java Backend (mars-backend.jar) ==="
 "$ROOT_DIR/backend/build_backend.sh"
 
-echo "=== 3/4 Building Native Apple Silicon (arm64) SwiftUI Liquid Glass App (Release) ==="
+echo "=== 3/5 Building Self-Contained Apple Silicon OpenJDK 21 Runtime ==="
+"$ROOT_DIR/scripts/build_runtime.sh"
+
+echo "=== 4/5 Building Native Apple Silicon (arm64) SwiftUI Liquid Glass App (Release) ==="
 cd "$ROOT_DIR/MarsApp"
 swift build -c release --arch arm64
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/MarsApp"
 
-echo "=== 4/4 Packaging $APP_BUNDLE ==="
+echo "=== 5/5 Packaging $APP_BUNDLE ==="
 rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 
@@ -26,6 +29,7 @@ strip -x "$CONTENTS/MacOS/MARS" 2>/dev/null || true
 chmod +x "$CONTENTS/MacOS/MARS"
 
 cp "$ROOT_DIR/MarsApp/Resources/mars-backend.jar" "$CONTENTS/Resources/mars-backend.jar"
+cp -R "$ROOT_DIR/MarsApp/Resources/runtime" "$CONTENTS/Resources/runtime"
 cp "$ROOT_DIR/MarsApp/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp -R "$ROOT_DIR/MarsApp/Resources/AppIcon.icon" "$CONTENTS/Resources/AppIcon.icon"
 
@@ -120,8 +124,18 @@ PLIST
 
 printf "APPLMARS" > "$CONTENTS/PkgInfo"
 
+echo "Signing bundled OpenJDK 21 runtime Mach-O binaries & libraries (ad-hoc)..."
+while IFS= read -r -d '' bin; do
+    if file -b "$bin" | grep -q "Mach-O"; then
+        codesign --force --sign - "$bin"
+    fi
+done < <(find "$CONTENTS/Resources/runtime" -type f \( -name "*.dylib" -o -name "*.so" -o -perm +111 \) -print0)
+
+echo "Signing $CONTENTS/MacOS/MARS (ad-hoc)..."
+codesign --force --sign - "$CONTENTS/MacOS/MARS"
+
 echo "Signing $APP_BUNDLE (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --force --sign - "$APP_BUNDLE"
 
 echo "Built $APP_BUNDLE successfully!"
 du -sh "$APP_BUNDLE"
