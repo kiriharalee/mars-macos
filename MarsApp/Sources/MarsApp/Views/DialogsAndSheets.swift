@@ -26,9 +26,7 @@ public struct DumpMemorySheetView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 12) {
-                Image(systemName: "square.and.arrow.down.on.square")
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
+                MarsGlassIconBadge(systemName: "square.and.arrow.down.on.square", tint: workspace.activeTheme.accentColor, size: 40, iconSize: 18, cornerRadius: 11)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Dump Memory to File")
                         .font(.title3.weight(.semibold))
@@ -93,15 +91,23 @@ public struct DumpMemorySheetView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isDumping)
-                Button("Dump to File…") {
-                    chooseFileAndDump()
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Cancel") { dismiss() }
+                            .buttonStyle(.glass)
+                            .keyboardShortcut(.cancelAction)
+                            .disabled(isDumping)
+                        Button {
+                            chooseFileAndDump()
+                        } label: {
+                            Text("Dump to File…")
+                                .foregroundStyle(workspace.activeTheme.accentButtonForegroundColor)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .disabled(selectedSegment == nil || selectedFormat == nil || isDumping)
+                        .keyboardShortcut(.defaultAction)
+                    }
                 }
-                .buttonStyle(.glassProminent)
-                .disabled(selectedSegment == nil || selectedFormat == nil || isDumping)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
@@ -190,10 +196,8 @@ public struct SyscallPopupInputSheet: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: "keyboard.badge.ellipsis")
-                    .font(.title2)
-                    .foregroundStyle(Color.accentColor)
+            HStack(spacing: 12) {
+                MarsGlassIconBadge(systemName: "keyboard.badge.ellipsis", tint: MarsWorkspace.shared.activeTheme.accentColor, size: 38, iconSize: 17, cornerRadius: 10)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("MIPS Program Input")
                         .font(.headline)
@@ -246,15 +250,23 @@ public struct SyscallPopupInputSheet: View {
                 .help("Abort input and stop program execution (⌘. / F11)")
 
                 Spacer()
-                Button("Cancel") {
-                    sendResponse(value: nil, cancelled: true)
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button("Cancel") {
+                            sendResponse(value: nil, cancelled: true)
+                        }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut(.cancelAction)
+                        Button {
+                            attemptSubmit()
+                        } label: {
+                            Text("OK")
+                                .foregroundStyle(MarsWorkspace.shared.activeTheme.accentButtonForegroundColor)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut(.defaultAction)
+                    }
                 }
-                .keyboardShortcut(.cancelAction)
-                Button("OK") {
-                    attemptSubmit()
-                }
-                .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
@@ -377,30 +389,50 @@ public struct SyscallDialogSheet: View {
                 .help("Dismiss dialog and stop program execution (⌘. / F11)")
 
                 Spacer()
-                if request.kind == "confirm" {
-                    Button("Cancel") { sendReply(value: nil, cancelled: true, buttonIndex: 2) }
-                        .keyboardShortcut(.cancelAction)
-                    Button("No") { sendReply(value: nil, cancelled: false, buttonIndex: 1) }
-                    Button("Yes") { sendReply(value: nil, cancelled: false, buttonIndex: 0) }
-                        .buttonStyle(.glassProminent)
-                        .keyboardShortcut(.defaultAction)
-                } else if request.kind == "input" {
-                    Button("Cancel") { sendReply(value: nil, cancelled: true, buttonIndex: 2) }
-                        .keyboardShortcut(.cancelAction)
-                    Button("OK") { attemptInputReply() }
-                        .buttonStyle(.glassProminent)
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    Button("OK") { sendReply(value: nil, cancelled: false, buttonIndex: 0) }
-                        .buttonStyle(.glassProminent)
-                        .keyboardShortcut(.defaultAction)
-                        .background {
-                            Button("") { sendReply(value: nil, cancelled: false, buttonIndex: 0) }
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        let promFg = MarsWorkspace.shared.activeTheme.accentButtonForegroundColor
+                        if request.kind == "confirm" {
+                            Button("Cancel") { sendReply(value: nil, cancelled: true, buttonIndex: 2) }
+                                .buttonStyle(.glass)
                                 .keyboardShortcut(.cancelAction)
-                                .opacity(0)
-                                .frame(width: 0, height: 0)
-                                .allowsHitTesting(false)
+                            Button("No") { sendReply(value: nil, cancelled: false, buttonIndex: 1) }
+                                .buttonStyle(.glass)
+                            Button {
+                                sendReply(value: nil, cancelled: false, buttonIndex: 0)
+                            } label: {
+                                Text("Yes").foregroundStyle(promFg)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
+                        } else if request.kind == "input" {
+                            Button("Cancel") { sendReply(value: nil, cancelled: true, buttonIndex: 2) }
+                                .buttonStyle(.glass)
+                                .keyboardShortcut(.cancelAction)
+                            Button {
+                                attemptInputReply()
+                            } label: {
+                                Text("OK").foregroundStyle(promFg)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
+                        } else {
+                            Button {
+                                sendReply(value: nil, cancelled: false, buttonIndex: 0)
+                            } label: {
+                                Text("OK").foregroundStyle(promFg)
+                            }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
+                            .background {
+                                Button("") { sendReply(value: nil, cancelled: false, buttonIndex: 0) }
+                                    .keyboardShortcut(.cancelAction)
+                                    .opacity(0)
+                                    .frame(width: 0, height: 0)
+                                    .allowsHitTesting(false)
+                            }
                         }
+                    }
                 }
             }
         }
@@ -517,10 +549,7 @@ public struct TemplateChooserSheet: View {
                             dismiss()
                         } label: {
                             HStack(spacing: 12) {
-                                Image(systemName: "doc.text.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(Color.accentColor)
-                                    .frame(width: 28)
+                                MarsGlassIconBadge(systemName: "doc.text.fill", tint: workspace.activeTheme.accentColor, size: 34, iconSize: 15, cornerRadius: 9)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(tpl.name)
                                         .font(.headline)
@@ -551,6 +580,7 @@ public struct TemplateChooserSheet: View {
                     }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
             .frame(maxHeight: 360)
         }
         .padding(20)
@@ -600,13 +630,21 @@ public struct GoToLineSheet: View {
                 }
             }
 
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Go") { go() }
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { dismiss() }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut(.cancelAction)
+                    Button {
+                        go()
+                    } label: {
+                        Text("Go")
+                            .foregroundStyle(workspace.activeTheme.accentButtonForegroundColor)
+                    }
                     .buttonStyle(.glassProminent)
                     .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .padding(18)
@@ -672,9 +710,14 @@ public struct AboutMarsSheet: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                 Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(.glassProminent)
-                    .keyboardShortcut(.defaultAction)
+                Button {
+                    dismiss()
+                } label: {
+                    Text("Done")
+                        .foregroundStyle(MarsWorkspace.shared.activeTheme.accentButtonForegroundColor)
+                }
+                .buttonStyle(.glassProminent)
+                .keyboardShortcut(.defaultAction)
                     .background {
                         Button("") { dismiss() }
                             .keyboardShortcut(.cancelAction)

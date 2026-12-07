@@ -11,6 +11,9 @@ public struct SidebarView: View {
     @ViewState private var folderFileFilter: String = ""
     @ViewState private var showNewFolderFilePopover: Bool = false
     @ViewState private var hoveredDocId: UUID? = nil
+    @ViewState private var hoveredFolderURL: URL? = nil
+    @ViewState private var hoveredSymbolId: String? = nil
+    @ViewState private var hoveredTool: NativeToolKind? = nil
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
@@ -46,6 +49,7 @@ public struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .scrollEdgeEffectStyle(.soft, for: .top)
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
         .dropDestination(for: URL.self) { urls, _ in
             guard !urls.isEmpty else { return false }
             workspace.handleDroppedURLs(urls)
@@ -67,8 +71,16 @@ public struct SidebarView: View {
                 openFileRow(for: doc)
             }
         } header: {
-            HStack {
+            HStack(spacing: 5) {
                 Text("Open Files")
+                if !workspace.documents.isEmpty {
+                    Text("\(workspace.documents.count)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 0.5)
+                        .background(Color.primary.opacity(0.08), in: Capsule())
+                }
                 Spacer()
                 Button {
                     workspace.newDocument()
@@ -139,9 +151,25 @@ public struct SidebarView: View {
             }
         }
         .listRowBackground(
-            isActive
-                ? RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.accentColor.opacity(0.18))
-                : nil
+            Group {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [theme.accentColor.opacity(0.24), theme.accentColor.opacity(0.13)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(theme.accentColor.opacity(0.36), lineWidth: 0.75)
+                        )
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                }
+            }
         )
         .onTapGesture {
             workspace.selectDocument(doc.id)
@@ -252,6 +280,7 @@ public struct SidebarView: View {
     @ViewBuilder
     private func folderFileRow(url: URL, activeURL: URL?) -> some View {
         let isActiveFile = activeURL.map { MarsWorkspace.isSameFile($0, url) } ?? false
+        let isHovered = (hoveredFolderURL == url)
         Button {
             workspace.openFile(url: url)
             workspace.mode = .edit
@@ -278,6 +307,14 @@ public struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredFolderURL = hovering ? url : (hoveredFolderURL == url ? nil : hoveredFolderURL)
+        }
+        .listRowBackground(
+            isHovered && !isActiveFile
+                ? RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.055))
+                : nil
+        )
         .contextMenu {
             Button("Open") {
                 workspace.openFile(url: url)
@@ -397,6 +434,7 @@ public struct SidebarView: View {
     @ViewBuilder
     private func symbolRow(for sym: LabelSymbol) -> some View {
         let addrText = MarsFormat.formatAddress(sym.address, hex: workspace.settings.displayAddressesInHex)
+        let isHovered = (hoveredSymbolId == sym.id)
         Button {
             workspace.jumpToLabel(sym)
         } label: {
@@ -416,6 +454,14 @@ public struct SidebarView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredSymbolId = hovering ? sym.id : (hoveredSymbolId == sym.id ? nil : hoveredSymbolId)
+        }
+        .listRowBackground(
+            isHovered
+                ? RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.055))
+                : nil
+        )
         .contextMenu {
             Button("Jump to Symbol") {
                 workspace.jumpToLabel(sym)
@@ -439,9 +485,21 @@ public struct SidebarView: View {
                 breakpointRow(for: addr)
             }
         } header: {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Breakpoints (\(workspace.breakpoints.count))")
                 Spacer()
+                Button {
+                    workspace.toggleAllBreakpointsEnabled()
+                } label: {
+                    Image(systemName: workspace.breakpointsEnabled ? "record.circle.fill" : "record.circle")
+                        .font(.caption2)
+                        .foregroundStyle(workspace.breakpointsEnabled ? Color.red : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(workspace.executionState.running)
+                .help(workspace.breakpointsEnabled ? "Mute all breakpoints" : "Enable all breakpoints")
+                .accessibilityLabel(workspace.breakpointsEnabled ? "Mute all breakpoints" : "Enable all breakpoints")
+
                 Button {
                     workspace.clearAllBreakpoints()
                 } label: {
@@ -511,15 +569,37 @@ public struct SidebarView: View {
     private var toolsSection: some View {
         Section("Hardware & Tools") {
             ForEach(NativeToolKind.allCases) { tool in
+                let isConnected = workspace.isToolConnected(tool)
+                let isHovered = (hoveredTool == tool)
                 Button {
                     workspace.activeNativeTool = tool
                     openWindow(id: "mars-tools")
                 } label: {
-                    Label(tool.sidebarTitle, systemImage: tool.symbolName)
-                        .font(workspace.uiFont(12.5))
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Label(tool.sidebarTitle, systemImage: tool.symbolName)
+                            .font(workspace.uiFont(12.5, weight: isConnected ? .medium : .regular))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if isConnected {
+                            MarsStatusPulseDot(
+                                color: .green,
+                                size: 6,
+                                isPulsing: workspace.executionState.running
+                            )
+                            .help("Connected to live MIPS memory bus")
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredTool = hovering ? tool : (hoveredTool == tool ? nil : hoveredTool)
+                }
+                .listRowBackground(
+                    isHovered
+                        ? RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.055))
+                        : nil
+                )
             }
         }
     }
@@ -574,19 +654,22 @@ private struct NewFolderFilePopover: View {
                 .focused($isFocused)
                 .onSubmit { create() }
 
-            HStack {
-                Spacer()
-                Button("Cancel") { onDismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button {
-                    create()
-                } label: {
-                    Text("Create")
-                        .foregroundStyle(theme.accentButtonForegroundColor)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { onDismiss() }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut(.cancelAction)
+                    Button {
+                        create()
+                    } label: {
+                        Text("Create")
+                            .foregroundStyle(theme.accentButtonForegroundColor)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(cleanedName.isEmpty)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(cleanedName.isEmpty)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)

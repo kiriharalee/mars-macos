@@ -112,6 +112,110 @@ struct MarsModelsAndThemeTests {
         #expect(MarsFormat.wordToAscii(word) == "A ␣ \\n \\0")
     }
 
+    @Test("MarsFormat.binary32Grouped formats 32-bit nibbles for zero, positive, and negative words")
+    func binary32GroupedTests() {
+        #expect(MarsFormat.binary32Grouped(0) == "0000 0000 0000 0000 0000 0000 0000 0000")
+        #expect(MarsFormat.binary32Grouped(42) == "0000 0000 0000 0000 0000 0000 0010 1010")
+        #expect(MarsFormat.binary32Grouped(-1) == "1111 1111 1111 1111 1111 1111 1111 1111")
+        #expect(MarsFormat.binary32Grouped(Int(Int32(bitPattern: 0xA500_00F1))) == "1010 0101 0000 0000 0000 0000 1111 0001")
+    }
+
+    @Test("Liquid Glass & Cursor FX enums round-trip Codable with sensible defaults")
+    func glassAndCursorFXEnumsTests() throws {
+        let defaults = MarsSettingsModel()
+        #expect(defaults.glassStyle == .balanced)
+        #expect(defaults.cursorStyle == .bar)
+        #expect(defaults.cursorBlinkMode == .smoothPulse)
+        #expect(defaults.cursorTrailStyle == .comet)
+        #expect(defaults.keystrokeFXStyle == .ember)
+        #expect(defaults.cursorGlowIntensity == .balanced)
+        #expect(defaults.cursorJumpPingEnabled == true)
+        #expect(defaults.syntaxAdaptiveCaretEnabled == false)
+
+        // Monotonic opacity ordering: crystal < balanced < frosted
+        #expect(MarsGlassStyle.crystal.floatingTintOpacity < MarsGlassStyle.balanced.floatingTintOpacity)
+        #expect(MarsGlassStyle.balanced.floatingTintOpacity < MarsGlassStyle.frosted.floatingTintOpacity)
+        #expect(MarsGlassStyle.crystal.barTintOpacity < MarsGlassStyle.balanced.barTintOpacity)
+        #expect(MarsGlassStyle.balanced.barTintOpacity < MarsGlassStyle.frosted.barTintOpacity)
+        #expect(MarsGlassStyle.crystal.ambientAuraOpacity > MarsGlassStyle.frosted.ambientAuraOpacity)
+
+        // Monotonic glow intensity ordering
+        #expect(MarsCursorGlowIntensity.off.shadowRadius == 0)
+        #expect(MarsCursorGlowIntensity.subtle.shadowRadius < MarsCursorGlowIntensity.balanced.shadowRadius)
+        #expect(MarsCursorGlowIntensity.balanced.shadowRadius < MarsCursorGlowIntensity.vivid.shadowRadius)
+
+        // Codable round-trip for all new style cases
+        #expect(MarsCursorStyle.allCases.contains(.hollowBlock))
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        for style in MarsCursorStyle.allCases {
+            let decoded = try decoder.decode(MarsCursorStyle.self, from: encoder.encode(style))
+            #expect(decoded == style)
+        }
+        for trail in MarsCursorTrailStyle.allCases {
+            let decoded = try decoder.decode(MarsCursorTrailStyle.self, from: encoder.encode(trail))
+            #expect(decoded == trail)
+        }
+        for fx in MarsKeystrokeFXStyle.allCases {
+            let decoded = try decoder.decode(MarsKeystrokeFXStyle.self, from: encoder.encode(fx))
+            #expect(decoded == fx)
+        }
+        for glass in MarsGlassStyle.allCases {
+            let decoded = try decoder.decode(MarsGlassStyle.self, from: encoder.encode(glass))
+            #expect(decoded == glass)
+        }
+    }
+
+    @Test("MipsTokenHighlight.tokenizeBasicInstruction classifies opcodes, registers, numbers, and punctuation")
+    func tokenizeBasicInstructionTests() {
+        let tokens = MipsTokenHighlight.tokenizeBasicInstruction("lw $8, -16($29)")
+        #expect(tokens.map(\.text).joined() == "lw $8, -16($29)")
+        #expect(tokens.first == MipsDisassemblyToken(text: "lw", kind: .opcode))
+        #expect(tokens.contains(MipsDisassemblyToken(text: "$8", kind: .register)))
+        #expect(tokens.contains(MipsDisassemblyToken(text: "-16", kind: .number)))
+        #expect(tokens.contains(MipsDisassemblyToken(text: "$29", kind: .register)))
+        #expect(tokens.contains(MipsDisassemblyToken(text: "(", kind: .punctuation)))
+
+        let hexTokens = MipsTokenHighlight.tokenizeBasicInstruction("ori $4,$0,0x00001001")
+        #expect(hexTokens.contains(MipsDisassemblyToken(text: "ori", kind: .opcode)))
+        #expect(hexTokens.contains(MipsDisassemblyToken(text: "0x00001001", kind: .number)))
+        #expect(MipsTokenHighlight.tokenizeBasicInstruction("").isEmpty)
+    }
+
+    @Test("MipsTokenHighlight.findSymbolOccurrences matches whole words and skips comments, strings, and numbers")
+    func findSymbolOccurrencesTests() {
+        let source = """
+        .data
+        msg: .asciiz "ignore $t0 here"
+        .text
+        main:
+            addi $t0, $zero, 42   # also ignore $t0
+            addi $t00, $t0, 42
+            sw   $t0, 0($sp)
+        """ as NSString
+
+        let firstT0 = source.range(of: "addi $t0").location + 6
+        let res = MipsTokenHighlight.findSymbolOccurrences(in: source, caretLocation: firstT0)
+        #expect(res.token == "$t0")
+        #expect(res.ranges.count == 3) // excludes string literal, comment, and $t00
+
+        // Caret inside comment returns empty
+        let commentT0 = source.range(of: "also ignore $t0").location + 13
+        #expect(MipsTokenHighlight.findSymbolOccurrences(in: source, caretLocation: commentT0).ranges.isEmpty)
+
+        // Caret inside string returns empty
+        let stringT0 = source.range(of: "ignore $t0").location + 8
+        #expect(MipsTokenHighlight.findSymbolOccurrences(in: source, caretLocation: stringT0).ranges.isEmpty)
+
+        // Pure numeric literal returns empty
+        let numLoc = source.range(of: "42").location
+        #expect(MipsTokenHighlight.findSymbolOccurrences(in: source, caretLocation: numLoc).ranges.isEmpty)
+
+        // Single-occurrence symbol returns empty (needs >= 2 matches)
+        let uniqueLoc = source.range(of: "$t00").location + 1
+        #expect(MipsTokenHighlight.findSymbolOccurrences(in: source, caretLocation: uniqueLoc).ranges.isEmpty)
+    }
+
     // MARK: - WCAG Contrast & Custom Themes
 
     @Test("All 7 built-in themes meet WCAG AA contrast (>= 4.8:1 comments on canvas & active line, >= 4.5:1 button fg & muted text)")

@@ -18,9 +18,10 @@ MARS for macOS combines 100% compatibility with the official **MARS 4.5** MIPS e
     - Missing syscall setup before `syscall`
   - **Original MARS**: Classic MARS opcode and directive popup suggestions with zero diagnostic squiggles.
 - **Native MIPS Editor**:
-  - Multi-tab editing with a project folder sidebar browser
+  - Multi-tab editing with hover-reveal close controls, error badges, active tab indicators, and a project folder sidebar browser
   - Debounced **Auto-Save** toggle (toolbar/tab-bar pill, `File → Auto-Save`, or Settings)
-  - Live MIPS syntax highlighting with pixel-aligned line numbers and diagnostic gutter
+  - Live MIPS syntax highlighting, same-symbol occurrence highlighting (`$reg`, labels, opcodes — ignoring comments & strings), pixel-aligned line numbers, hover-revealed breakpoint ghosts, live active-PC gutter arrow, and diagnostic gutter
+  - Interactive status bar: click diagnostic counts to open the live Problems popover, click `PC` to jump in Execute view, click run speed when throttled, click tab size or memory map to open Settings, or click `Ln/Col` (with live selection count) for Go to Line (`⌘L`)
   - 1-click **Format** button (`Edit → Format Code` / `⇧⌘F`, or editor right-click menu) to align `.data` columns, `.eqv` constants, instruction opcodes, inline comments, indentation, and logical blank-line spacing without changing actual code (full `⌘Z` undo)
   - Auto-indent, Find & Replace (`⌘F` / `⌘G` / `⇧⌘G`), Go to Line (`⌘L`), starter templates (`⇧⌘N`), and Print (`⌘P`)
 
@@ -42,13 +43,19 @@ Switch anytime from the toolbar theme popover, `View → Dark Theme`, or Setting
 | **Solar Ember** | Warm espresso dark with ochre gold & terracotta accents |
 | **Emerald Terminal** | Modern RISC workstation dark with luminous phosphor jade |
 
-### Visual Typing & Cursor Effects (Toggleable)
+### Liquid Glass Depth & Visual Typing / Cursor Effects (Toggleable)
 
-Toggle in `View → Visual Typing & Cursor Effects` or customize in Settings (`⌘,`):
+Customize in the toolbar **Appearance & FX** popover (with a live interactive preview), `View` menu, or **Settings → Display & FX** (`⌘,`) with **0% idle CPU**:
 
-- Smooth gliding cursor, cursor comet trail, subtle keystroke glow & micro-sparks, and active line glow
-- **4 Cursor Shapes**: *Sleek Bar*, *Bold Pill*, *Terminal Block*, *Underline Beam*
-- **3 Blink Styles**: *Smooth Breathe*, *Classic Blink*, *Solid (No Blink)*
+- **3 Liquid Glass Material Depths**: *Crystal*, *Balanced* (default), *Frosted* — automatically adapting to macOS Reduce Transparency and Increase Contrast
+- **5 Cursor Shapes**: *Sleek Bar*, *Bold Pill*, *Terminal Block*, *Hollow Frame*, *Underline Beam*
+- **3 Blink Styles**: *Smooth Breathe* (GPU Core Animation), *Classic Blink*, *Solid (No Blink)*
+- **4 Motion Trail Styles**: *Luminous Comet* (tapered gradient ribbon), *Elastic Ribbon* (corner-lagging smear), *Ghost Echoes*, *Plasma Beam* — plus subtle kinetic velocity stretch
+- **4 Keystroke Particle FX**: *Ember Sparks*, *Halo Ripple*, *Syntax Prisms*, *Bit Burst (0/1)* — plus differentiated delete implosion sparks, newline sweep flash, and autocomplete bursts
+- **Caret Glow Halo**: *Off*, *Subtle*, *Balanced*, *Vivid* (with inner specular core highlight)
+- **Cursor Jump Sonar Ping**: Double concentric ring pulse on long jumps, `⌘L` Go to Line, and error navigation
+- **Syntax-Reactive Caret Tint**: Optionally adapts caret color and particles to the token under the cursor (opcode, `$register`, label, directive, string, number, comment)
+- **Active Line Glow**: Subtle accent line highlight and left indicator bar
 
 ### Global UI Scale & Fonts
 
@@ -60,7 +67,7 @@ Toggle in `View → Visual Typing & Cursor Effects` or customize in Settings (`�
 ## Execute Debugger & Registers Inspector
 
 - **Text Segment Disassembly**:
-  - Breakpoints (toggle individual, toggle all `⌘T`, clear all `⌘K`), click-to-jump, and delay-slot highlighting
+  - Theme-matched syntax-colored Basic disassembly, breakpoints (hover-revealed ghost ring, toggle individual, toggle all `⌘T`, clear all `⌘K`), click-to-jump, and delay-slot highlighting
   - Editable machine code column for self-modifying code
   - Optional Program Arguments (`$a0` / `$a1`)
 - **Data Segment**:
@@ -68,11 +75,11 @@ Toggle in `View → Visual Typing & Cursor Effects` or customize in Settings (`�
   - All 8 base address presets: `.data`, `$gp`, `$sp`, `heap`, `.extern`, `.kdata`, `MMIO`, `.text`
   - Previous/next paging, jump-to-address, inline cell editing, and live auto-paging/highlighting on writes
 - **Labels (Symbol Table)**: Optional toggleable pane with sorting, filtering, and click-to-jump.
-- **Registers Inspector** (trailing `.inspector` panel, `⌥⌘I`):
-  - **General Purpose**: `$zero`–`$ra`, `pc`, `hi`, `lo`
+- **Registers Inspector** (native Liquid Glass trailing `.inspector` panel, `⌥⌘I`):
+  - **General Purpose**: `$zero`–`$ra`, `pc`, `hi`, `lo` with ABI group dividers and quick **All / Changed / Non-Zero** filter chips
   - **Coprocessor 1 (FPU)**: `$f0`–`$f31` float & double pairs + 8 editable Condition Flags
   - **Coprocessor 0**: `vaddr`, `status`, `cause`, `epc`
-  - Instant `HEX`/`DEC` toggle, changed-register highlighting, and inline editing
+  - Instant `HEX`/`DEC` toggle, changed-register highlighting, and inline editing with live multi-format Hex/Dec/32-bit Binary preview
 - **Execution Controls**: Run speed slider (`0.05 inst/s` to `Unlimited`), Assemble, Go, Step, Backstep, Pause, Stop, and Reset.
 
 ---

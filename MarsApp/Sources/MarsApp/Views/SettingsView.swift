@@ -21,6 +21,8 @@ public struct MarsSettingsView: View {
     @ViewState private var importJSONText: String = ""
     @ViewState private var importJSONError: String? = nil
     @ViewState private var copiedJSONFeedback: Bool = false
+    @ViewState private var fxPreviewTriggerToken: Int = 0
+    @ViewState private var fxPreviewTriggerKind: CursorFXInteractivePreview.PreviewTriggerKind = .typeStep
 
     private enum MetadataField: Hashable {
         case name
@@ -347,6 +349,11 @@ public struct MarsSettingsView: View {
                 .fill(theme.caretColor.opacity(0.82))
                 .frame(width: 7, height: 13)
                 .padding(.horizontal, 0.5)
+        case .hollowBlock:
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .strokeBorder(theme.caretColor, lineWidth: 1.5)
+                .frame(width: 7, height: 13)
+                .padding(.horizontal, 0.5)
         case .underline:
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
@@ -364,9 +371,8 @@ public struct MarsSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 7) {
-                        Text("BUILT-IN THEMES")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .tracking(0.7)
+                        Text("Built-In Themes")
+                            .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)
 
@@ -377,9 +383,8 @@ public struct MarsSettingsView: View {
 
                     VStack(alignment: .leading, spacing: 7) {
                         HStack {
-                            Text("MY CUSTOM THEMES")
-                                .font(.system(size: 10, weight: .bold, design: .rounded))
-                                .tracking(0.7)
+                            Text("My Custom Themes")
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
                             Text("\(workspace.customThemes.count)")
@@ -404,6 +409,7 @@ public struct MarsSettingsView: View {
                 }
                 .padding(12)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
 
             Divider()
 
@@ -697,6 +703,7 @@ public struct MarsSettingsView: View {
                 }
                 .padding(14)
             }
+            .scrollEdgeEffectStyle(.soft, for: .top)
         }
     }
 
@@ -742,24 +749,30 @@ public struct MarsSettingsView: View {
                     .foregroundStyle(.red)
             }
 
-            HStack {
-                Spacer()
-                Button("Cancel") {
-                    showImportJSONSheet = false
-                }
-                .keyboardShortcut(.cancelAction)
-
-                Button("Import Theme") {
-                    switch workspace.importCustomThemeJSON(importJSONText) {
-                    case .success:
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") {
                         showImportJSONSheet = false
-                    case .failure(let err):
-                        importJSONError = err.message
                     }
+                    .buttonStyle(.glass)
+                    .keyboardShortcut(.cancelAction)
+
+                    Button {
+                        switch workspace.importCustomThemeJSON(importJSONText) {
+                        case .success:
+                            showImportJSONSheet = false
+                        case .failure(let err):
+                            importJSONError = err.message
+                        }
+                    } label: {
+                        Text("Import Theme")
+                            .foregroundStyle(theme.accentButtonForegroundColor)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(importJSONText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(importJSONText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
@@ -850,8 +863,70 @@ public struct MarsSettingsView: View {
                 )
             }
 
+            Section("Liquid Glass Appearance") {
+                Picker("Material Depth", selection: editorPrefBinding(\.glassStyle)) {
+                    ForEach(MarsGlassStyle.allCases) { gs in
+                        Text(gs.displayName).tag(gs)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(workspace.settings.glassStyle.subtitle + ". Automatically adapts when macOS Reduce Transparency is enabled.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Cursor Style & Visual Typing Effects") {
-                Toggle("Enable visual typing & cursor effects", isOn: editorPrefBinding(\.typingEffectsEnabled))
+                Toggle("Enable visual typing & cursor effects (120Hz ProMotion, 0% idle CPU)", isOn: editorPrefBinding(\.typingEffectsEnabled))
+
+                // Interactive Live Cursor FX Playground
+                VStack(alignment: .leading, spacing: 8) {
+                    CursorFXInteractivePreview(
+                        theme: theme,
+                        settings: workspace.settings,
+                        triggerToken: fxPreviewTriggerToken,
+                        triggerKind: fxPreviewTriggerKind,
+                        compact: false
+                    )
+                    .frame(height: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.9)
+                    )
+
+                    HStack(spacing: 8) {
+                        Text("Click anywhere on the preview lines to glide, or trigger:")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        GlassEffectContainer(spacing: 6) {
+                            HStack(spacing: 6) {
+                                Button("Type FX") {
+                                    fxPreviewTriggerKind = .typeStep
+                                    fxPreviewTriggerToken &+= 1
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+
+                                Button("Jump Ping") {
+                                    fxPreviewTriggerKind = .longJump
+                                    fxPreviewTriggerToken &+= 1
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+
+                                Button("Newline") {
+                                    fxPreviewTriggerKind = .newlineSweep
+                                    fxPreviewTriggerToken &+= 1
+                                }
+                                .buttonStyle(.glass)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
 
                 Picker("Cursor Shape", selection: editorPrefBinding(\.cursorStyle)) {
                     ForEach(MarsCursorStyle.allCases) { style in
@@ -865,14 +940,43 @@ public struct MarsSettingsView: View {
                         Text(bm.displayName).tag(bm)
                     }
                 }
+                .pickerStyle(.segmented)
 
-                Toggle("Smooth gliding cursor interpolation", isOn: editorPrefBinding(\.smoothCursorEnabled))
+                Picker("Caret Glow Halo", selection: editorPrefBinding(\.cursorGlowIntensity)) {
+                    ForEach(MarsCursorGlowIntensity.allCases) { glow in
+                        Text(glow.displayName).tag(glow)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!workspace.settings.typingEffectsEnabled)
+
+                Picker("Motion Trail Style", selection: editorPrefBinding(\.cursorTrailStyle)) {
+                    ForEach(MarsCursorTrailStyle.allCases) { trail in
+                        Label(trail.shortLabel, systemImage: trail.symbolName).tag(trail)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.smoothCursorEnabled || !workspace.settings.cursorTrailEnabled)
+
+                Picker("Keystroke Particle Style", selection: editorPrefBinding(\.keystrokeFXStyle)) {
+                    ForEach(MarsKeystrokeFXStyle.allCases) { fx in
+                        Label(fx.shortLabel, systemImage: fx.symbolName).tag(fx)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.keystrokeGlowEnabled)
+
+                Toggle("Smooth gliding cursor interpolation & velocity stretch", isOn: editorPrefBinding(\.smoothCursorEnabled))
                     .disabled(!workspace.settings.typingEffectsEnabled)
-                Toggle("Cursor comet motion trail", isOn: editorPrefBinding(\.cursorTrailEnabled))
+                Toggle("Cursor motion trail during movement", isOn: editorPrefBinding(\.cursorTrailEnabled))
                     .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.smoothCursorEnabled)
-                Toggle("Keystroke glow & ember spark particles", isOn: editorPrefBinding(\.keystrokeGlowEnabled))
+                Toggle("Keystroke glow, particle burst, delete & newline sweep", isOn: editorPrefBinding(\.keystrokeGlowEnabled))
                     .disabled(!workspace.settings.typingEffectsEnabled)
                 Toggle("Active line accent glow bar", isOn: editorPrefBinding(\.activeLineGlowEnabled))
+                    .disabled(!workspace.settings.typingEffectsEnabled)
+                Toggle("Sonar ping ring on long cursor jumps, Go to Line & Find", isOn: editorPrefBinding(\.cursorJumpPingEnabled))
+                    .disabled(!workspace.settings.typingEffectsEnabled)
+                Toggle("Syntax-reactive caret tint (adapts to opcode, $reg, label & string)", isOn: editorPrefBinding(\.syntaxAdaptiveCaretEnabled))
                     .disabled(!workspace.settings.typingEffectsEnabled)
             }
         }
@@ -1184,6 +1288,13 @@ public struct MarsSettingsView: View {
             set: { newValue in
                 workspace.settings[keyPath: keyPath] = newValue
                 workspace.saveEditorPreferences(rerunLiveAnalysis: rerunLiveAnalysis)
+                if keyPath == \MarsSettingsModel.cursorTrailStyle || keyPath == \MarsSettingsModel.cursorStyle {
+                    fxPreviewTriggerKind = .longJump
+                    fxPreviewTriggerToken &+= 1
+                } else if keyPath == \MarsSettingsModel.keystrokeFXStyle {
+                    fxPreviewTriggerKind = .typeStep
+                    fxPreviewTriggerToken &+= 1
+                }
             }
         )
     }

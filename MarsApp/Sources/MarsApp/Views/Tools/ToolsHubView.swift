@@ -47,9 +47,19 @@ public struct ToolsHubView: View {
             List(selection: $selectedSection) {
                 Section("Native Liquid Glass Tools") {
                     ForEach(NativeToolKind.allCases) { kind in
-                        Label(kind.sidebarTitle, systemImage: kind.symbolName)
-                            .lineLimit(1)
-                            .tag(ToolsSidebarItem.native(kind))
+                        HStack(spacing: 6) {
+                            Label(kind.sidebarTitle, systemImage: kind.symbolName)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if workspace.isToolConnected(kind) {
+                                MarsStatusPulseDot(
+                                    color: .green,
+                                    size: 6,
+                                    isPulsing: workspace.executionState.running
+                                )
+                            }
+                        }
+                        .tag(ToolsSidebarItem.native(kind))
                     }
                 }
                 Section("Classic MARS Tools") {
@@ -59,6 +69,8 @@ public struct ToolsHubView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .navigationSplitViewColumnWidth(min: 225, ideal: 245, max: 300)
         } detail: {
             Group {
@@ -82,7 +94,10 @@ public struct ToolsHubView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background {
+                MarsAmbientAuraBackground(theme: workspace.activeTheme, glassStyle: workspace.settings.glassStyle)
+                    .backgroundExtensionEffect()
+            }
         }
         .frame(minWidth: 860, minHeight: 580)
         .preferredColorScheme(.dark)

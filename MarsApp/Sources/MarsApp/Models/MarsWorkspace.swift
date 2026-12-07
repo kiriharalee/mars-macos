@@ -2393,13 +2393,19 @@ public final class MarsWorkspace {
         ud.set(settings.suggestionMode.rawValue, forKey: "mars.suggestionMode")
         ud.set(settings.autoSaveEnabled, forKey: "mars.autoSaveEnabled")
         ud.set(settings.themeId, forKey: "mars.themeId")
+        ud.set(settings.glassStyle.rawValue, forKey: "mars.glassStyle")
         ud.set(settings.cursorStyle.rawValue, forKey: "mars.cursorStyle")
         ud.set(settings.cursorBlinkMode.rawValue, forKey: "mars.cursorBlinkMode")
+        ud.set(settings.cursorTrailStyle.rawValue, forKey: "mars.cursorTrailStyle")
+        ud.set(settings.keystrokeFXStyle.rawValue, forKey: "mars.keystrokeFXStyle")
+        ud.set(settings.cursorGlowIntensity.rawValue, forKey: "mars.cursorGlowIntensity")
         ud.set(settings.typingEffectsEnabled, forKey: "mars.typingEffectsEnabled")
         ud.set(settings.smoothCursorEnabled, forKey: "mars.smoothCursorEnabled")
         ud.set(settings.cursorTrailEnabled, forKey: "mars.cursorTrailEnabled")
         ud.set(settings.keystrokeGlowEnabled, forKey: "mars.keystrokeGlowEnabled")
         ud.set(settings.activeLineGlowEnabled, forKey: "mars.activeLineGlowEnabled")
+        ud.set(settings.cursorJumpPingEnabled, forKey: "mars.cursorJumpPingEnabled")
+        ud.set(settings.syntaxAdaptiveCaretEnabled, forKey: "mars.syntaxAdaptiveCaretEnabled")
         if let json = try? themeStore.encodeJSON() {
             ud.set(json, forKey: Self.udThemeStoreKey)
         }
@@ -2711,28 +2717,55 @@ public final class MarsWorkspace {
 
     // MARK: - Navigation & Error Matching Helpers
 
-    public func documentMatchesError(_ doc: MarsDocument, error: AssemblerErrorItem) -> Bool {
-        if error.filename.isEmpty {
+    public func documentMatchesSourcePath(_ doc: MarsDocument, path: String) -> Bool {
+        if path.isEmpty {
             if let assembledId = assembledDocumentId {
                 return doc.id == assembledId
             }
             return doc.id == activeDocumentId
         }
-        let errURL = Self.canonicalURL(URL(fileURLWithPath: error.filename))
-        if let scratchDocId = scratchPathToDocumentId[error.filename] ?? scratchPathToDocumentId[errURL.path] {
+        let targetURL = Self.canonicalURL(URL(fileURLWithPath: path))
+        if let scratchDocId = scratchPathToDocumentId[path] ?? scratchPathToDocumentId[targetURL.path] {
             return doc.id == scratchDocId
         }
-        if error.filename.contains("MARS_Scratch_") {
+        if path.contains("MARS_Scratch_") {
             if let dir = scratchDirsByDocumentId[doc.id] {
                 let canonDir = Self.canonicalURL(dir).path
-                return errURL.path.hasPrefix(canonDir + "/")
+                return targetURL.path.hasPrefix(canonDir + "/")
             }
             return false
         }
         if let docURL = doc.fileURL {
-            return Self.isSameFile(docURL, errURL)
+            return Self.isSameFile(docURL, targetURL)
         }
         return false
+    }
+
+    public func documentMatchesError(_ doc: MarsDocument, error: AssemblerErrorItem) -> Bool {
+        documentMatchesSourcePath(doc, path: error.filename)
+    }
+
+    /// Returns the 1-based editor source line for the current Program Counter if `doc` matches the assembled program.
+    public func activePCSourceLine(for doc: MarsDocument) -> Int? {
+        guard executionState.assembled, !isAssembledSourceStale else { return nil }
+        guard let row = textSegment.first(where: { $0.address == executionState.pc }),
+              row.sourceLine > 0,
+              documentMatchesSourcePath(doc, path: row.sourceFile) else {
+            return nil
+        }
+        return row.sourceLine
+    }
+
+    /// Whether a native hardware simulator tool is currently connected to the MARS memory bus.
+    public func isToolConnected(_ kind: NativeToolKind) -> Bool {
+        switch kind {
+        case .bitmapDisplay: return bitmapConnected
+        case .keyboardDisplay: return mmioConnected
+        case .digitalLabSim: return digitalLabConnected
+        case .cacheSimulator: return cacheConnected
+        case .memoryVisualization: return memVisConnected
+        case .floatRepresentation, .instructionStats: return false
+        }
     }
 
     public func jumpToError(_ err: AssemblerErrorItem) {
@@ -3032,11 +3065,23 @@ public final class MarsWorkspace {
         if let tid = ud.string(forKey: "mars.themeId") {
             settings.themeId = themeStore.resolved(id: tid).id
         }
+        if let gs = ud.string(forKey: "mars.glassStyle"), let style = MarsGlassStyle(rawValue: gs) {
+            settings.glassStyle = style
+        }
         if let cs = ud.string(forKey: "mars.cursorStyle"), let style = MarsCursorStyle(rawValue: cs) {
             settings.cursorStyle = style
         }
         if let bm = ud.string(forKey: "mars.cursorBlinkMode"), let mode = MarsCursorBlinkMode(rawValue: bm) {
             settings.cursorBlinkMode = mode
+        }
+        if let ts = ud.string(forKey: "mars.cursorTrailStyle"), let style = MarsCursorTrailStyle(rawValue: ts) {
+            settings.cursorTrailStyle = style
+        }
+        if let ks = ud.string(forKey: "mars.keystrokeFXStyle"), let style = MarsKeystrokeFXStyle(rawValue: ks) {
+            settings.keystrokeFXStyle = style
+        }
+        if let gi = ud.string(forKey: "mars.cursorGlowIntensity"), let intensity = MarsCursorGlowIntensity(rawValue: gi) {
+            settings.cursorGlowIntensity = intensity
         }
         if ud.object(forKey: "mars.typingEffectsEnabled") != nil {
             settings.typingEffectsEnabled = ud.bool(forKey: "mars.typingEffectsEnabled")
@@ -3052,6 +3097,12 @@ public final class MarsWorkspace {
         }
         if ud.object(forKey: "mars.activeLineGlowEnabled") != nil {
             settings.activeLineGlowEnabled = ud.bool(forKey: "mars.activeLineGlowEnabled")
+        }
+        if ud.object(forKey: "mars.cursorJumpPingEnabled") != nil {
+            settings.cursorJumpPingEnabled = ud.bool(forKey: "mars.cursorJumpPingEnabled")
+        }
+        if ud.object(forKey: "mars.syntaxAdaptiveCaretEnabled") != nil {
+            settings.syntaxAdaptiveCaretEnabled = ud.bool(forKey: "mars.syntaxAdaptiveCaretEnabled")
         }
         if ud.object(forKey: Self.udShowInspectorKey) != nil {
             showInspector = ud.bool(forKey: Self.udShowInspectorKey)

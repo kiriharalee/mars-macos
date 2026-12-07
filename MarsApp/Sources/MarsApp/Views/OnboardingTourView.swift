@@ -6,8 +6,11 @@ import AppKit
 public struct OnboardingTourOverlay: View {
     @Bindable var workspace: MarsWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.controlActiveState) private var controlActiveState
 
     private var theme: MarsTheme { workspace.activeTheme }
+    private var glassStyle: MarsGlassStyle { workspace.settings.glassStyle }
     private var stepIndex: Int {
         get { workspace.onboardingStep }
         nonmutating set { workspace.onboardingStep = newValue }
@@ -189,22 +192,36 @@ public struct OnboardingTourOverlay: View {
     }
 
     private func pointerPill(icon: String, text: String) -> some View {
-        HStack(spacing: 7) {
+        let label = HStack(spacing: 7) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(theme.accentColor)
             Text(text)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
         }
         .padding(.horizontal, 13)
         .padding(.vertical, 7)
-        .glassEffect(.regular.tint(theme.surfaceColor.opacity(0.65)), in: Capsule())
+
+        return Group {
+            if reduceTransparency {
+                label.background(theme.elevatedColor, in: Capsule())
+            } else {
+                label.glassEffect(.regular.tint(theme.surfaceColor.opacity(glassStyle.floatingTintOpacity)), in: Capsule())
+            }
+        }
         .overlay(
             Capsule()
-                .strokeBorder(theme.accentColor.opacity(0.85), lineWidth: 1.4)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.32), theme.accentColor.opacity(0.75)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
+                )
         )
-        .shadow(color: theme.accentColor.opacity(0.32), radius: 10, y: 3)
+        .shadow(color: theme.accentColor.opacity(0.24), radius: 12, y: 4)
     }
 
     private func tourCard(maxWidth: CGFloat, maxHeight: CGFloat) -> some View {
@@ -332,73 +349,71 @@ public struct OnboardingTourOverlay: View {
 
                 Spacer()
 
-                if stepIndex == 0 {
-                    Button("Skip Tour") {
-                        workspace.completeOnboarding()
-                    }
-                    .buttonStyle(.bordered)
-                } else {
-                    Button("Back") {
-                        stepIndex = max(0, stepIndex - 1)
-                    }
-                    .buttonStyle(.bordered)
-                    .keyboardShortcut(.leftArrow, modifiers: [])
-                }
+                GlassEffectContainer(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if stepIndex == 0 {
+                            Button("Skip Tour") {
+                                workspace.completeOnboarding()
+                            }
+                            .buttonStyle(.glass)
+                        } else {
+                            Button("Back") {
+                                stepIndex = max(0, stepIndex - 1)
+                            }
+                            .buttonStyle(.glass)
+                            .keyboardShortcut(.leftArrow, modifiers: [])
+                        }
 
-                if stepIndex < Self.steps.count - 1 {
-                    Button {
-                        stepIndex = min(Self.steps.count - 1, stepIndex + 1)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(stepIndex == 0 ? "Start Quick Tour" : "Next")
-                            Image(systemName: "chevron.right")
-                                .font(.caption.bold())
+                        if stepIndex < Self.steps.count - 1 {
+                            Button {
+                                stepIndex = min(Self.steps.count - 1, stepIndex + 1)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(stepIndex == 0 ? "Start Quick Tour" : "Next")
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.bold())
+                                }
+                                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
+                            }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
+                            .background(
+                                Button("") {
+                                    stepIndex = min(Self.steps.count - 1, stepIndex + 1)
+                                }
+                                .keyboardShortcut(.rightArrow, modifiers: [])
+                                .opacity(0)
+                                .frame(width: 0, height: 0)
+                                .allowsHitTesting(false)
+                            )
+                        } else {
+                            Button {
+                                workspace.completeOnboarding()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption.bold())
+                                    Text("Start Coding")
+                                }
+                                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
+                            }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
                         }
-                        .foregroundStyle(theme.accentButtonForegroundColor)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .background(
-                        Button("") {
-                            stepIndex = min(Self.steps.count - 1, stepIndex + 1)
-                        }
-                        .keyboardShortcut(.rightArrow, modifiers: [])
-                        .opacity(0)
-                        .frame(width: 0, height: 0)
-                        .allowsHitTesting(false)
-                    )
-                } else {
-                    Button {
-                        workspace.completeOnboarding()
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark")
-                                .font(.caption.bold())
-                            Text("Start Coding")
-                        }
-                        .foregroundStyle(theme.accentButtonForegroundColor)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
                 }
             }
             .padding(.top, 2)
         }
         .padding(22)
         .frame(width: maxWidth)
-        .glassEffect(.regular.tint(theme.surfaceColor.opacity(0.72)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.26), theme.accentColor.opacity(0.35), Color.white.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.25
-                )
+        .marsFloatingGlass(
+            theme: theme,
+            style: glassStyle,
+            cornerRadius: 22,
+            shadowRadius: 34,
+            shadowY: 14
         )
-        .shadow(color: Color.black.opacity(0.55), radius: 34, y: 14)
     }
 
     private var stepHeaderSymbol: String {

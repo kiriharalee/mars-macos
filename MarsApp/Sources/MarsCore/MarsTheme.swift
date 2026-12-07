@@ -2,12 +2,13 @@ import SwiftUI
 import AppKit
 import CoreText
 
-// MARK: - Cursor Style & Blink Mode
+// MARK: - Cursor Style, Blink Mode, Visual FX & Liquid Glass Style
 
 public enum MarsCursorStyle: String, CaseIterable, Identifiable, Sendable, Codable {
     case bar = "bar"
     case thickBar = "thick_bar"
     case block = "block"
+    case hollowBlock = "hollow_block"
     case underline = "underline"
 
     public var id: String { rawValue }
@@ -17,6 +18,7 @@ public enum MarsCursorStyle: String, CaseIterable, Identifiable, Sendable, Codab
         case .bar: return "Sleek Bar"
         case .thickBar: return "Bold Pill"
         case .block: return "Terminal Block"
+        case .hollowBlock: return "Hollow Frame"
         case .underline: return "Underline Beam"
         }
     }
@@ -26,6 +28,7 @@ public enum MarsCursorStyle: String, CaseIterable, Identifiable, Sendable, Codab
         case .bar: return "Bar"
         case .thickBar: return "Pill"
         case .block: return "Block"
+        case .hollowBlock: return "Frame"
         case .underline: return "Line"
         }
     }
@@ -35,6 +38,7 @@ public enum MarsCursorStyle: String, CaseIterable, Identifiable, Sendable, Codab
         case .bar: return "character.cursor.ibeam"
         case .thickBar: return "rectangle.portrait.fill"
         case .block: return "square.fill"
+        case .hollowBlock: return "square"
         case .underline: return "underline"
         }
     }
@@ -52,6 +56,200 @@ public enum MarsCursorBlinkMode: String, CaseIterable, Identifiable, Sendable, C
         case .smoothPulse: return "Smooth Breathe"
         case .classicBlink: return "Classic Blink"
         case .solid: return "Solid (No Blink)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .smoothPulse: return "Breathe"
+        case .classicBlink: return "Blink"
+        case .solid: return "Solid"
+        }
+    }
+}
+
+public enum MarsCursorTrailStyle: String, CaseIterable, Identifiable, Sendable, Codable {
+    case comet = "comet"
+    case elastic = "elastic"
+    case ghosts = "ghosts"
+    case laser = "laser"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .comet: return "Luminous Comet"
+        case .elastic: return "Elastic Ribbon"
+        case .ghosts: return "Ghost Echoes"
+        case .laser: return "Plasma Beam"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .comet: return "Comet"
+        case .elastic: return "Elastic"
+        case .ghosts: return "Echoes"
+        case .laser: return "Beam"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .comet: return "sparkle"
+        case .elastic: return "wind"
+        case .ghosts: return "square.stack.3d.down.right"
+        case .laser: return "bolt.horizontal.fill"
+        }
+    }
+}
+
+public enum MarsKeystrokeFXStyle: String, CaseIterable, Identifiable, Sendable, Codable {
+    case ember = "ember"
+    case ripple = "ripple"
+    case prism = "prism"
+    case binary = "binary"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .ember: return "Ember Sparks"
+        case .ripple: return "Halo Ripple"
+        case .prism: return "Syntax Prisms"
+        case .binary: return "Bit Burst (0/1)"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .ember: return "Embers"
+        case .ripple: return "Ripple"
+        case .prism: return "Prisms"
+        case .binary: return "Bits"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .ember: return "flame.fill"
+        case .ripple: return "circle.circle"
+        case .prism: return "diamond.fill"
+        case .binary: return "number.square"
+        }
+    }
+}
+
+public enum MarsCursorGlowIntensity: String, CaseIterable, Identifiable, Sendable, Codable {
+    case off = "off"
+    case subtle = "subtle"
+    case balanced = "balanced"
+    case vivid = "vivid"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .subtle: return "Subtle"
+        case .balanced: return "Balanced"
+        case .vivid: return "Vivid"
+        }
+    }
+
+    public var shadowRadius: CGFloat {
+        switch self {
+        case .off: return 0
+        case .subtle: return 3.0
+        case .balanced: return 5.5
+        case .vivid: return 9.0
+        }
+    }
+
+    public var shadowAlpha: CGFloat {
+        switch self {
+        case .off: return 0
+        case .subtle: return 0.42
+        case .balanced: return 0.72
+        case .vivid: return 0.96
+        }
+    }
+
+    public var innerCoreOpacity: CGFloat {
+        switch self {
+        case .off: return 0
+        case .subtle: return 0.25
+        case .balanced: return 0.48
+        case .vivid: return 0.72
+        }
+    }
+}
+
+public enum MarsGlassStyle: String, CaseIterable, Identifiable, Sendable, Codable {
+    case crystal = "crystal"
+    case balanced = "balanced"
+    case frosted = "frosted"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .crystal: return "Crystal"
+        case .balanced: return "Balanced"
+        case .frosted: return "Frosted"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .crystal: return "Luminous translucency with crisp specular highlights"
+        case .balanced: return "Apple HIG depth balancing clarity and refraction"
+        case .frosted: return "Higher tint density for maximum reading contrast"
+        }
+    }
+
+    /// Tint opacity applied over `.glassEffect(.regular)` for floating overlays (autocomplete, tour, banners).
+    public var floatingTintOpacity: Double {
+        switch self {
+        case .crystal: return 0.28
+        case .balanced: return 0.46
+        case .frosted: return 0.72
+        }
+    }
+
+    /// Tint opacity blended over `.ultraThinMaterial` for pane headers & status bars.
+    public var barTintOpacity: Double {
+        switch self {
+        case .crystal: return 0.42
+        case .balanced: return 0.62
+        case .frosted: return 0.84
+        }
+    }
+
+    /// Subtle theme tint laid inside the native Liquid Glass inspector column.
+    public var inspectorTintOpacity: Double {
+        switch self {
+        case .crystal: return 0.04
+        case .balanced: return 0.10
+        case .frosted: return 0.24
+        }
+    }
+
+    /// Subtle ambient top-edge accent aura so floating toolbars, sidebars & inspector refract rich color.
+    public var ambientAuraOpacity: Double {
+        switch self {
+        case .crystal: return 0.14
+        case .balanced: return 0.09
+        case .frosted: return 0.045
+        }
+    }
+
+    /// Specular rim highlight alpha on custom Liquid Glass surfaces.
+    public var specularStrokeOpacity: Double {
+        switch self {
+        case .crystal: return 0.26
+        case .balanced: return 0.18
+        case .frosted: return 0.12
         }
     }
 }

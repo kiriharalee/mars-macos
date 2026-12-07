@@ -5,8 +5,10 @@ import AppKit
 
 public struct ExecuteWorkspaceView: View {
     @Bindable var workspace: MarsWorkspace
+    @Environment(\.controlActiveState) private var controlActiveState
 
     private var theme: MarsTheme { workspace.activeTheme }
+    private var glassStyle: MarsGlassStyle { workspace.settings.glassStyle }
     private var s: CGFloat { workspace.uiScale }
 
     public var body: some View {
@@ -34,42 +36,65 @@ public struct ExecuteWorkspaceView: View {
                 DataSegmentPaneView(workspace: workspace)
                     .frame(minWidth: 320, minHeight: 180)
             }
-            .background(theme.canvasColor)
+            .background(Color.clear)
         }
     }
 
     private var notAssembledEmptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "hammer.circle")
-                .font(.system(size: 42 * s, weight: .light))
-                .foregroundStyle(theme.accentColor.opacity(0.85))
-            Text("Program Not Assembled")
-                .font(workspace.uiFont(18, weight: .semibold))
-            Text("Assemble your MIPS program (F3 or ⌘B) to inspect the Text Segment, Data Segment, Registers, and step through instructions.")
-                .font(workspace.uiFont(13))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420 * s)
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 10) {
-                    Button {
-                        Task { await workspace.assembleActiveDocument() }
-                    } label: {
-                        Label("Assemble Now", systemImage: "hammer.fill")
-                            .foregroundStyle(theme.accentButtonForegroundColor)
-                    }
-                    .buttonStyle(.glassProminent)
-                    .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.isSimulatorCommandInFlight)
+        ZStack {
+            MarsAmbientAuraBackground(theme: theme, glassStyle: glassStyle)
 
-                    Button("Back to Editor") {
-                        workspace.mode = .edit
-                    }
-                    .buttonStyle(.glass)
+            VStack(spacing: 16) {
+                MarsGlassIconBadge(
+                    systemName: "hammer.fill",
+                    tint: theme.accentColor,
+                    size: 58 * s,
+                    iconSize: 25 * s,
+                    cornerRadius: 16
+                )
+
+                VStack(spacing: 6) {
+                    Text("Program Not Assembled")
+                        .font(workspace.uiFont(18, weight: .semibold))
+                    Text("Assemble your MIPS program to inspect the Text Segment disassembly, Data Segment memory grid, symbols, and live register stepping.")
+                        .font(workspace.uiFont(12.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 380 * s)
                 }
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            Task { await workspace.assembleActiveDocument() }
+                        } label: {
+                            Label("Assemble Now", systemImage: "hammer.fill")
+                                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
+                        }
+                        .buttonStyle(.glassProminent)
+                        .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.isSimulatorCommandInFlight)
+
+                        Button("Back to Editor") {
+                            workspace.mode = .edit
+                        }
+                        .buttonStyle(.glass)
+                    }
+                }
+
+                HStack(spacing: 14) {
+                    Text("⌘B / F3 Assemble")
+                    Text("•")
+                    Text("⌘1 Editor")
+                }
+                .font(workspace.monoFont(10.5))
+                .foregroundStyle(theme.mutedTextColor.opacity(0.85))
             }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 28)
+            .marsFloatingGlass(theme: theme, style: glassStyle, cornerRadius: 20, shadowRadius: 24, shadowY: 10)
+            .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.canvasColor)
     }
 }
 
@@ -187,7 +212,7 @@ private struct TextSegmentPaneView: View {
                 .frame(minWidth: max(320, headerWidth))
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
-            .background(theme.surfaceColor)
+            .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
 
             Divider()
 
@@ -232,6 +257,7 @@ private struct TextSegmentPaneView: View {
                                     }
                                 }
                             }
+                            .scrollEdgeEffectStyle(.soft, for: .top)
                             .onAppear {
                                 performScroll(proxy: proxy, animated: false)
                             }
@@ -246,6 +272,7 @@ private struct TextSegmentPaneView: View {
                     .frame(width: tableW)
                 }
             }
+            .background(theme.canvasColor)
         }
     }
 
@@ -270,6 +297,7 @@ private struct TextSegmentRowView: View {
     let row: TextSegmentRow
     let index: Int
     @Binding var editingAddress: Int?
+    @ViewState private var isRowHovered: Bool = false
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
@@ -318,10 +346,19 @@ private struct TextSegmentRowView: View {
                         Image(systemName: "arrowtriangle.right.fill")
                             .font(.system(size: 9.5 * s))
                             .foregroundStyle(pcBarColor)
+                            .shadow(color: pcBarColor.opacity(0.65), radius: 3)
+                    } else if isRowHovered && !workspace.executionState.running {
+                        Circle()
+                            .fill(Color.red.opacity(0.22))
+                            .frame(width: 10 * s, height: 10 * s)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.red.opacity(0.75), lineWidth: 1)
+                            )
                     } else {
                         Circle()
-                            .strokeBorder(Color.secondary.opacity(0.28), lineWidth: 1)
-                            .frame(width: 10 * s, height: 10 * s)
+                            .strokeBorder(Color.secondary.opacity(0.14), lineWidth: 0.85)
+                            .frame(width: 8 * s, height: 8 * s)
                     }
                 }
                 .frame(width: 36 * s, height: 22 * s)
@@ -366,8 +403,7 @@ private struct TextSegmentRowView: View {
                 }
             }
 
-            Text(row.basic)
-                .foregroundStyle(.primary)
+            MarsBasicInstructionText(line: row.basic, theme: theme, isCurrentPC: isCurrentPC)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(minWidth: 195 * s, maxWidth: .infinity, alignment: .leading)
@@ -407,14 +443,20 @@ private struct TextSegmentRowView: View {
                 ? Color.green.opacity(0.24)
                 : (isCurrentPC
                     ? theme.pcHighlightColor.opacity(0.22)
-                    : (index % 2 == 1 ? Color.white.opacity(0.025) : Color.clear))
+                    : (isRowHovered
+                        ? Color.white.opacity(0.055)
+                        : (index % 2 == 1 ? Color.white.opacity(0.022) : Color.clear)))
         )
         .overlay(alignment: .leading) {
             if isCurrentPC {
-                Rectangle()
+                Capsule()
                     .fill(pcBarColor)
                     .frame(width: 3)
+                    .padding(.vertical, 1)
             }
+        }
+        .onHover { hovering in
+            isRowHovered = hovering
         }
         .contextMenu {
             Button("Reveal in Editor") {
@@ -501,19 +543,22 @@ private struct TextCodeEditPopover: View {
                     .frame(maxWidth: 230, alignment: .leading)
             }
 
-            HStack {
-                Spacer()
-                Button("Cancel") { onDismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button {
-                    commit()
-                } label: {
-                    Text(isSubmitting ? "Patching…" : "Patch")
-                        .foregroundStyle(theme.accentButtonForegroundColor)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { onDismiss() }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut(.cancelAction)
+                    Button {
+                        commit()
+                    } label: {
+                        Text(isSubmitting ? "Patching…" : "Patch")
+                            .foregroundStyle(theme.accentButtonForegroundColor)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(parsedValue == nil || isSubmitting)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(parsedValue == nil || isSubmitting)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)
@@ -557,6 +602,7 @@ private struct LabelsPaneView: View {
     @ViewState private var searchText: String = ""
     @ViewState private var sortByName: Bool = false
     @ViewState private var sortAscending: Bool = true
+    @ViewState private var hoveredLabelId: String? = nil
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
@@ -633,7 +679,7 @@ private struct LabelsPaneView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(theme.surfaceColor)
+            .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
 
             Divider()
 
@@ -688,6 +734,7 @@ private struct LabelsPaneView: View {
                         ForEach(rows.indices, id: \.self) { idx in
                             let sym = rows[idx]
                             let addrText = MarsFormat.formatAddress(sym.address, hex: workspace.settings.displayAddressesInHex)
+                            let isHovered = (hoveredLabelId == sym.id)
                             Button {
                                 workspace.jumpToLabel(sym)
                             } label: {
@@ -708,10 +755,17 @@ private struct LabelsPaneView: View {
                                 .font(workspace.monoFont(11.5))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4 * s)
-                                .background(idx % 2 == 1 ? Color.white.opacity(0.025) : Color.clear)
+                                .background(
+                                    isHovered
+                                        ? Color.white.opacity(0.065)
+                                        : (idx % 2 == 1 ? Color.white.opacity(0.025) : Color.clear)
+                                )
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .onHover { hovering in
+                                hoveredLabelId = hovering ? sym.id : (hoveredLabelId == sym.id ? nil : hoveredLabelId)
+                            }
                             .contextMenu {
                                 Button("Jump to \(sym.isData ? "Data Segment" : "Text Segment")") {
                                     workspace.jumpToLabel(sym)
@@ -727,6 +781,7 @@ private struct LabelsPaneView: View {
                         }
                     }
                 }
+                .scrollEdgeEffectStyle(.soft, for: .top)
                 .clipped()
             }
         }
@@ -855,7 +910,7 @@ private struct DataSegmentPaneView: View {
                 .frame(minWidth: max(320, headerWidth))
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
-            .background(theme.surfaceColor)
+            .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
 
             Divider()
 
@@ -924,10 +979,12 @@ private struct DataSegmentPaneView: View {
                                     }
                                 }
                             }
+                            .scrollEdgeEffectStyle(.soft, for: .top)
                         }
                         .frame(width: gridW)
                     }
                 }
+                .background(theme.canvasColor)
             }
         }
     }
@@ -951,6 +1008,7 @@ private struct MemoryCellView: View {
     @Bindable var workspace: MarsWorkspace
     let word: MemoryWord
     @Binding var editingMemoryAddress: Int?
+    @ViewState private var isHovered: Bool = false
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
@@ -991,18 +1049,30 @@ private struct MemoryCellView: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 2 * s)
             .background(
-                isChanged
-                    ? RoundedRectangle(cornerRadius: 4, style: .continuous).fill(theme.dataChangeColor.opacity(0.28))
-                    : nil
+                Group {
+                    if isChanged {
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(theme.dataChangeColor.opacity(0.28))
+                    } else if isHovered {
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous).fill(Color.white.opacity(0.08))
+                    }
+                }
             )
             .overlay(
-                isSelected
-                    ? RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(theme.accentColor, lineWidth: 1.5)
-                    : nil
+                Group {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .strokeBorder(theme.accentColor, lineWidth: 1.5)
+                    } else if isHovered && canEdit {
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                    }
+                }
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .help("\(MarsFormat.hex32(word.address)) • Hex: \(hexStr) • Dec: \(signedVal) • ASCII: \(asciiStr)\(canEdit ? " (Click to edit)" : "")")
         .popover(isPresented: isEditingThisCell, arrowEdge: .bottom) {
             MemoryWordEditPopover(workspace: workspace, word: word) {
@@ -1171,19 +1241,22 @@ private struct MemoryWordEditPopover: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack {
-                Spacer()
-                Button("Cancel") { onDismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button {
-                    commit()
-                } label: {
-                    Text(isSubmitting ? "Updating…" : "Update")
-                        .foregroundStyle(theme.accentButtonForegroundColor)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Cancel") { onDismiss() }
+                        .buttonStyle(.glass)
+                        .keyboardShortcut(.cancelAction)
+                    Button {
+                        commit()
+                    } label: {
+                        Text(isSubmitting ? "Updating…" : "Update")
+                            .foregroundStyle(theme.accentButtonForegroundColor)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .disabled(validInt32 == nil || isSubmitting)
+                    .keyboardShortcut(.defaultAction)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(validInt32 == nil || isSubmitting)
-                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(14)

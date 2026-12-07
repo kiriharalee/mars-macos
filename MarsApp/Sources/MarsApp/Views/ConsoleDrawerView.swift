@@ -4,6 +4,7 @@ import AppKit
 public struct ConsoleDrawerView: View {
     @Bindable var workspace: MarsWorkspace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var controlActiveState
 
     @ViewState private var inlineInputText: String = ""
     @ViewState private var inlineValidationError: String? = nil
@@ -13,9 +14,25 @@ public struct ConsoleDrawerView: View {
     @ViewState private var runIOPinnedToBottom: Bool = true
     @ViewState private var showCopiedFeedback: Bool = false
     @ViewState private var copiedFeedbackTask: Task<Void, Never>? = nil
+    @ViewState private var hoveredErrorId: UUID? = nil
+    @ViewState private var seenMessagesRevision: Int = 0
+    @ViewState private var seenRunIORevision: Int = 0
 
     private var theme: MarsTheme { workspace.activeTheme }
+    private var glassStyle: MarsGlassStyle { workspace.settings.glassStyle }
     private var s: CGFloat { workspace.uiScale }
+
+    private var hasUnreadMessages: Bool {
+        workspace.activeConsoleTab != .messages
+            && workspace.marsMessagesRevision > seenMessagesRevision
+            && !workspace.marsMessageEntries.isEmpty
+    }
+
+    private var hasUnreadRunIO: Bool {
+        workspace.activeConsoleTab != .runIO
+            && workspace.runIORevision > seenRunIORevision
+            && !workspace.runIOEntries.isEmpty
+    }
 
     private var isActiveTabEmpty: Bool {
         workspace.activeConsoleTab == .messages ? workspace.marsMessageEntries.isEmpty : workspace.runIOEntries.isEmpty
@@ -37,6 +54,40 @@ public struct ConsoleDrawerView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
+
+                if hasUnreadRunIO {
+                    Button {
+                        workspace.activeConsoleTab = .runIO
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle().fill(theme.accentColor).frame(width: 6, height: 6)
+                            Text("New Output")
+                        }
+                        .font(workspace.uiFont(10.5, weight: .semibold))
+                        .foregroundStyle(theme.accentColor)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(theme.accentColor.opacity(0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New stdout arrived in Run I/O — click to view")
+                } else if hasUnreadMessages {
+                    Button {
+                        workspace.activeConsoleTab = .messages
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.orange).frame(width: 6, height: 6)
+                            Text("New Msg")
+                        }
+                        .font(workspace.uiFont(10.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.15), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New assembler/simulator messages — click to view")
+                }
 
                 if !workspace.errors.isEmpty {
                     let errCount = workspace.errors.filter { !$0.isWarning }.count
@@ -102,17 +153,40 @@ public struct ConsoleDrawerView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
-            .background(theme.surfaceColor)
+            .marsGlassBar(theme: theme, style: glassStyle, topSpecular: false)
 
             Divider()
 
             if workspace.activeConsoleTab == .messages {
                 marsMessagesView
+                    .background(theme.canvasColor)
             } else {
                 runIOView
+                    .background(theme.canvasColor)
             }
         }
-        .background(theme.canvasColor)
+        .background(Color.clear)
+        .onAppear {
+            seenMessagesRevision = workspace.marsMessagesRevision
+            seenRunIORevision = workspace.runIORevision
+        }
+        .onChange(of: workspace.activeConsoleTab) { _, tab in
+            if tab == .messages {
+                seenMessagesRevision = workspace.marsMessagesRevision
+            } else {
+                seenRunIORevision = workspace.runIORevision
+            }
+        }
+        .onChange(of: workspace.marsMessagesRevision) { _, rev in
+            if workspace.activeConsoleTab == .messages {
+                seenMessagesRevision = rev
+            }
+        }
+        .onChange(of: workspace.runIORevision) { _, rev in
+            if workspace.activeConsoleTab == .runIO {
+                seenRunIORevision = rev
+            }
+        }
     }
 
     // MARK: - MARS Messages Tab
@@ -125,12 +199,14 @@ public struct ConsoleDrawerView: View {
                         if !workspace.errors.isEmpty {
                             VStack(alignment: .leading, spacing: 4) {
                                 ForEach(workspace.errors) { err in
+                                    let isHovered = (hoveredErrorId == err.id)
+                                    let errTint: Color = err.isWarning ? .orange : .red
                                     Button {
                                         workspace.jumpToError(err)
                                     } label: {
                                         HStack(alignment: .top, spacing: 8) {
                                             Image(systemName: err.isWarning ? "exclamationmark.triangle.fill" : "xmark.circle.fill")
-                                                .foregroundStyle(err.isWarning ? .orange : .red)
+                                                .foregroundStyle(errTint)
                                                 .font(workspace.uiFont(12))
                                                 .padding(.top, 2)
                                             VStack(alignment: .leading, spacing: 2) {
@@ -138,7 +214,7 @@ public struct ConsoleDrawerView: View {
                                                     if err.line > 0 {
                                                         Text("Line \(err.line)\(err.position > 0 ? ":\(err.position)" : "")")
                                                             .font(workspace.monoFont(11, weight: .semibold))
-                                                            .foregroundStyle(err.isWarning ? .orange : .red)
+                                                            .foregroundStyle(errTint)
                                                     }
                                                     if !err.filename.isEmpty {
                                                         Text(URL(fileURLWithPath: err.filename).lastPathComponent)
@@ -155,17 +231,24 @@ public struct ConsoleDrawerView: View {
                                             if err.line > 0 {
                                                 Image(systemName: "arrow.up.right.circle")
                                                     .font(workspace.uiFont(12))
-                                                    .foregroundStyle(.secondary)
+                                                    .foregroundStyle(isHovered ? errTint : .secondary)
                                             }
                                         }
                                         .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 6.5)
                                         .background(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                                .fill((err.isWarning ? Color.orange : Color.red).opacity(0.11))
+                                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                                .fill(errTint.opacity(isHovered ? 0.18 : 0.11))
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                                .strokeBorder(errTint.opacity(isHovered ? 0.45 : 0.18), lineWidth: 0.75)
                                         )
                                     }
                                     .buttonStyle(.plain)
+                                    .onHover { hovering in
+                                        hoveredErrorId = hovering ? err.id : (hoveredErrorId == err.id ? nil : hoveredErrorId)
+                                    }
                                 }
                             }
                             .padding(.bottom, 6)
@@ -189,6 +272,7 @@ public struct ConsoleDrawerView: View {
                     .padding(10)
                     .textSelection(.enabled)
                 }
+                .scrollEdgeEffectStyle(.soft, for: .top)
                 .onScrollGeometryChange(for: Bool.self) { geo in
                     geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 28
                 } action: { _, isAtBottom in
@@ -205,8 +289,10 @@ public struct ConsoleDrawerView: View {
                         messagesPinnedToBottom = true
                         scrollToBottom(proxy: proxy, id: "messages-bottom")
                     }
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: messagesPinnedToBottom)
         }
     }
 
@@ -236,6 +322,7 @@ public struct ConsoleDrawerView: View {
                         .padding(10)
                         .textSelection(.enabled)
                     }
+                    .scrollEdgeEffectStyle(.soft, for: .top)
                     .onScrollGeometryChange(for: Bool.self) { geo in
                         geo.contentOffset.y + geo.containerSize.height >= geo.contentSize.height - 28
                     } action: { _, isAtBottom in
@@ -252,15 +339,21 @@ public struct ConsoleDrawerView: View {
                             runIOPinnedToBottom = true
                             scrollToBottom(proxy: proxy, id: "runio-bottom")
                         }
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: runIOPinnedToBottom)
             }
 
             if let req = workspace.inlineInputRequest {
-                Divider()
                 stdinInputBar(for: req)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                    .padding(.top, 2)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: workspace.inlineInputRequest?.requestId)
         .task(id: workspace.inlineInputRequest?.requestId) {
             guard workspace.inlineInputRequest != nil else { return }
             inlineInputText = ""
@@ -323,13 +416,11 @@ public struct ConsoleDrawerView: View {
         Button(action: action) {
             Label("Jump to Bottom", systemImage: "arrow.down.to.line")
                 .font(workspace.uiFont(11, weight: .semibold))
-                .foregroundStyle(theme.accentButtonForegroundColor)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(theme.accentColor, in: Capsule())
-                .shadow(color: Color.black.opacity(0.32), radius: 5, y: 2)
+                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.glassProminent)
+        .controlSize(.small)
+        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 3)
         .padding(10)
         .accessibilityLabel("Jump to bottom of console output")
     }
@@ -392,33 +483,35 @@ public struct ConsoleDrawerView: View {
                         }
                     }
 
-                Button {
-                    submitStdin(for: req)
-                } label: {
-                    Text("Send")
-                        .font(workspace.uiFont(11.5, weight: .semibold))
-                        .foregroundStyle(theme.accentButtonForegroundColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(theme.accentColor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .help("Submit stdin input to MIPS program")
-                .accessibilityLabel("Send stdin input")
+                GlassEffectContainer(spacing: 6) {
+                    HStack(spacing: 6) {
+                        Button {
+                            submitStdin(for: req)
+                        } label: {
+                            Text("Send")
+                                .font(workspace.uiFont(11.5, weight: .semibold))
+                                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.small)
+                        .help("Submit stdin input to MIPS program")
+                        .accessibilityLabel("Send stdin input")
 
-                Button {
-                    inlineInputText = ""
-                    inlineValidationError = nil
-                    Task { await workspace.stopExecution() }
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .font(workspace.uiFont(11.5, weight: .medium))
+                        Button {
+                            inlineInputText = ""
+                            inlineValidationError = nil
+                            Task { await workspace.stopExecution() }
+                        } label: {
+                            Label("Stop", systemImage: "stop.fill")
+                                .font(workspace.uiFont(11.5, weight: .medium))
+                        }
+                        .buttonStyle(.glass)
+                        .controlSize(.small)
+                        .tint(.red)
+                        .help("Cancel input and stop program execution (⌘.)")
+                        .accessibilityLabel("Stop execution and cancel stdin")
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(.red)
-                .help("Cancel input and stop program execution (⌘.)")
-                .accessibilityLabel("Stop execution and cancel stdin")
             }
 
             if let err = inlineValidationError {
@@ -429,8 +522,17 @@ public struct ConsoleDrawerView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(theme.accentColor.opacity(0.12))
+        .padding(.vertical, 7)
+        .marsFloatingGlass(
+            theme: theme,
+            style: glassStyle,
+            cornerRadius: 11,
+            tintColor: theme.accentColor,
+            tintOpacityOverride: 0.16,
+            accentRim: theme.accentColor,
+            shadowRadius: 10,
+            shadowY: 3
+        )
     }
 
     private func submitStdin(for req: PendingInputRequest) {

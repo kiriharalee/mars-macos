@@ -304,16 +304,21 @@ public struct MipsEditorPaneView: View {
     }
 
     @Bindable var workspace: MarsWorkspace
+    @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ViewState private var completionController = MipsCompletionController()
     @ViewState private var showAllProblemsPopover: Bool = false
     @ViewState private var findMatchCount: Int = 0
     @ViewState private var findCurrentMatchIndex: Int = 0
     @ViewState private var hoveredCompletionId: String? = nil
+    @ViewState private var hoveredTabId: UUID? = nil
     @ViewState private var measuredCompletionFooterKey: String = ""
     @ViewState private var measuredCompletionFooterHeight: CGFloat = 0
     @FocusState private var focusedFindField: FindField?
 
     private var theme: MarsTheme { workspace.activeTheme }
+    private var glassStyle: MarsGlassStyle { workspace.settings.glassStyle }
     private var s: CGFloat { workspace.uiScale }
 
     private var activeLineDiagnostic: MipsLiveDiagnostic? {
@@ -339,6 +344,7 @@ public struct MipsEditorPaneView: View {
                 findAndReplaceBar
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                 Divider()
             }
 
@@ -347,6 +353,7 @@ public struct MipsEditorPaneView: View {
                     err.line > 0 && workspace.documentMatchesError(doc, error: err)
                 }
                 let bpLines = workspace.sourceBreakpointLines(for: doc)
+                let pcLine = workspace.activePCSourceLine(for: doc)
 
                 GeometryReader { geo in
                     ZStack(alignment: .topLeading) {
@@ -360,6 +367,7 @@ public struct MipsEditorPaneView: View {
                             liveDiagnostics: workspace.settings.suggestionMode == .smart ? workspace.liveDiagnostics : [],
                             breakpointLines: bpLines,
                             breakpointsEnabled: workspace.breakpointsEnabled,
+                            activePCLine: pcLine,
                             showFindBar: workspace.showFindBar,
                             findQuery: workspace.findQuery,
                             replaceQuery: workspace.replaceQuery,
@@ -414,7 +422,8 @@ public struct MipsEditorPaneView: View {
                 emptyEditorState
             }
         }
-        .background(theme.canvasColor)
+        .background(Color.clear)
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88), value: workspace.showFindBar)
         .onChange(of: workspace.documents.map(\.id)) { _, ids in
             MipsEditorViewPool.shared.prune(keeping: Set(ids))
         }
@@ -472,31 +481,36 @@ public struct MipsEditorPaneView: View {
 
     private func externalModificationBanner(for doc: MarsDocument) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(workspace.uiFont(12.5))
-                .foregroundStyle(.orange)
-            Text("This file was modified on disk.")
+            MarsGlassIconBadge(systemName: "exclamationmark.triangle.fill", tint: .orange, size: 24, iconSize: 11.5, cornerRadius: 6)
+            Text("This file was modified on disk outside MARS.")
                 .font(workspace.uiFont(11.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            Button("Reload from Disk") {
-                workspace.reloadDocumentFromDisk(doc)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.orange)
-            .controlSize(.small)
-            .disabled(workspace.executionState.running)
+            GlassEffectContainer(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button("Reload from Disk") {
+                        workspace.reloadDocumentFromDisk(doc)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+                    .disabled(workspace.executionState.running)
 
-            Button("Keep Mine") {
-                workspace.keepLocalChangesForExternalConflict(doc)
+                    Button("Keep Mine") {
+                        workspace.keepLocalChangesForExternalConflict(doc)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.small)
+                }
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(Color.orange.opacity(0.14))
+        .marsGlassBar(theme: theme, style: glassStyle, accentTint: .orange, accentTintOpacity: 0.12, topSpecular: false)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color.orange.opacity(0.85)).frame(width: 2.5)
+        }
     }
 
     // MARK: - Document Tab Strip + Smart/Original Switcher + Auto-Save Toggle
@@ -505,7 +519,7 @@ public struct MipsEditorPaneView: View {
         HStack(spacing: 8) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         ForEach(workspace.documents) { doc in
                             tabItemView(for: doc)
                                 .id(doc.id)
@@ -516,7 +530,7 @@ public struct MipsEditorPaneView: View {
                 }
                 .onChange(of: workspace.activeDocumentId) { _, newId in
                     if let newId {
-                        withAnimation(.easeOut(duration: 0.16)) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             proxy.scrollTo(newId, anchor: .center)
                         }
                     }
@@ -535,13 +549,18 @@ public struct MipsEditorPaneView: View {
                     .font(.system(size: 11 * s, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .frame(width: 24 * s, height: 22 * s)
+                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
+                    )
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help("New MIPS File or Template")
+            .help("New MIPS File or Template (⌘N / ⇧⌘N)")
 
-            // Right side of tab bar: 1-Click Smart IDE / Original MARS Mode & Auto-Save pills (responsive via ViewThatFits)
+            // Right side of tab bar: 1-Click Format, Smart IDE / Original MARS & Auto-Save pills (responsive via ViewThatFits)
             ViewThatFits(in: .horizontal) {
                 tabBarModeControls(compact: false)
                 tabBarModeControls(compact: true)
@@ -549,50 +568,108 @@ public struct MipsEditorPaneView: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.trailing, 10)
         }
-        .background(theme.surfaceColor)
+        .marsGlassBar(theme: theme, style: glassStyle, topSpecular: false)
     }
 
     private func tabItemView(for doc: MarsDocument) -> some View {
         let isSelected = (doc.id == workspace.activeDocumentId)
+        let isHovered = (hoveredTabId == doc.id)
         let isRunning = workspace.executionState.running
+        let hasError = workspace.errors.contains { !$0.isWarning && workspace.documentMatchesError(doc, error: $0) }
+        let showCloseButton = isSelected || isHovered
 
         return HStack(spacing: 5) {
-            Image(systemName: "doc.text")
+            Image(systemName: isSelected ? "doc.text.fill" : "doc.text")
                 .font(workspace.uiFont(11))
-                .foregroundStyle(isSelected ? theme.accentColor : Color.secondary)
+                .foregroundStyle(hasError ? Color.red : (isSelected ? theme.accentColor : Color.secondary))
             Text(doc.displayName)
                 .font(workspace.uiFont(12, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(hasError ? Color.red.opacity(0.95) : (isSelected ? Color.primary : Color.primary.opacity(isHovered ? 0.92 : 0.78)))
                 .lineLimit(1)
-            if doc.isDirty {
+
+            if isSelected && doc.isDirty {
                 Circle()
                     .fill(theme.accentColor)
-                    .frame(width: 6, height: 6)
+                    .frame(width: 5.5, height: 5.5)
+                    .help("Unsaved changes")
+                    .accessibilityLabel("Unsaved changes")
             }
-            Button {
-                workspace.closeDocument(doc)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9 * s, weight: .bold))
-                    .foregroundStyle(isRunning ? Color.secondary.opacity(0.35) : Color.secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
+
+            ZStack {
+                if showCloseButton {
+                    Button {
+                        workspace.closeDocument(doc)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 8.5 * s, weight: .bold))
+                            .foregroundStyle(isRunning ? Color.secondary.opacity(0.30) : Color.secondary)
+                            .frame(width: 17, height: 17)
+                            .background(
+                                Circle()
+                                    .fill(isHovered && !isRunning ? Color.white.opacity(0.10) : Color.clear)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRunning)
+                    .help(isRunning ? "Stop execution before closing tabs" : "Close \(doc.displayName) (⌘W)")
+                    .accessibilityLabel("Close \(doc.displayName)")
+                } else if doc.isDirty {
+                    Circle()
+                        .fill(theme.accentColor)
+                        .frame(width: 6, height: 6)
+                        .help("Unsaved changes")
+                        .accessibilityLabel("Unsaved changes")
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(isRunning)
-            .help(isRunning ? "Stop execution before closing tabs" : "Close \(doc.displayName)")
+            .frame(width: 18, height: 18)
         }
         .padding(.leading, 10 * s)
-        .padding(.trailing, 4 * s)
-        .padding(.vertical, 3 * s)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelected ? theme.accentColor.opacity(0.16) : Color.clear)
-        )
+        .padding(.trailing, 5 * s)
+        .padding(.vertical, 3.5 * s)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            if isSelected {
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            theme.accentColor.opacity(0.22),
+                            theme.accentColor.opacity(0.11)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            } else if isHovered {
+                shape.fill(Color.white.opacity(0.065))
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(isSelected ? theme.accentColor.opacity(0.38) : Color.clear, lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    isSelected
+                        ? theme.accentColor.opacity(0.45)
+                        : (isHovered ? Color.white.opacity(0.12) : Color.clear),
+                    lineWidth: 0.9
+                )
         )
+        .overlay(alignment: .bottom) {
+            if isSelected {
+                Capsule()
+                    .fill(hasError ? Color.red : theme.accentColor)
+                    .frame(height: 2)
+                    .padding(.horizontal, 12)
+                    .offset(y: -0.5)
+            }
+        }
         .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredTabId = doc.id
+            } else if hoveredTabId == doc.id {
+                hoveredTabId = nil
+            }
+        }
         .onTapGesture {
             workspace.selectDocument(doc.id)
         }
@@ -757,6 +834,7 @@ public struct MipsEditorPaneView: View {
                 } label: {
                     Label("Quick Fix: \(fix)", systemImage: "wand.and.stars")
                         .font(workspace.uiFont(11, weight: .semibold))
+                        .foregroundStyle(theme.prominentForeground(for: controlActiveState))
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.small)
@@ -769,64 +847,23 @@ public struct MipsEditorPaneView: View {
                     Text("\(workspace.liveDiagnostics.count) Problems")
                         .font(workspace.uiFont(11, weight: .medium))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.glass)
                 .controlSize(.small)
                 .popover(isPresented: $showAllProblemsPopover, arrowEdge: .top) {
-                    allProblemsPopover
+                    MarsLiveProblemsPopoverView(workspace: workspace) {
+                        showAllProblemsPopover = false
+                    }
                 }
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(diag.severity.color.opacity(0.11))
-    }
-
-    private var allProblemsPopover: some View {
-        VStack(alignment: .leading, spacing: 8 * s) {
-            Text("Live MIPS Problems (\(workspace.liveDiagnostics.count))")
-                .font(workspace.uiFont(13.5, weight: .semibold))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(workspace.liveDiagnostics) { d in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: d.severity.symbolName)
-                                .foregroundStyle(d.severity.color)
-                                .font(workspace.uiFont(11))
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Line \(d.line) [\(d.code)]: \(d.message)")
-                                    .font(workspace.uiFont(11.5, weight: .medium))
-                                if let tip = d.suggestion {
-                                    Text(tip)
-                                        .font(workspace.uiFont(10.5))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer(minLength: 6)
-                            if d.replacementToken != nil {
-                                Button("Fix") {
-                                    workspace.requestQuickFix(d)
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.mini)
-                            }
-                        }
-                        .padding(8)
-                        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            workspace.activeDocument?.jumpTo(line: d.line)
-                            showAllProblemsPopover = false
-                        }
-                    }
-                }
-            }
-            .frame(maxHeight: min(400, 280 * s))
+        .marsGlassBar(theme: theme, style: glassStyle, accentTint: diag.severity.color, accentTintOpacity: 0.11, topSpecular: true)
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(diag.severity.color.opacity(0.9))
+                .frame(width: 2.5)
         }
-        .padding(14)
-        .frame(width: min(620, 460 * s))
-        .preferredColorScheme(.dark)
-        .tint(theme.accentColor)
     }
 
     // MARK: - Find & Replace Bar (Auto-Focus, Match Counter, Persistent Highlights, Pinned Close)
@@ -865,6 +902,18 @@ public struct MipsEditorPaneView: View {
                                 .font(workspace.monoFont(10.5, weight: .medium))
                                 .foregroundStyle(findMatchCount == 0 ? Color.orange : Color.secondary)
                                 .fixedSize()
+
+                            Button {
+                                workspace.findQuery = ""
+                                focusedFindField = .find
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(workspace.uiFont(11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Clear search query")
+                            .accessibilityLabel("Clear search query")
                         }
 
                         Toggle("Aa", isOn: $workspace.findCaseSensitive)
@@ -872,9 +921,13 @@ public struct MipsEditorPaneView: View {
                             .controlSize(.mini)
                             .help("Match Case")
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(theme.elevatedColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.11), lineWidth: 0.75)
+                    )
 
                     HStack(spacing: 2) {
                         Button {
@@ -932,7 +985,7 @@ public struct MipsEditorPaneView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+        .marsFloatingGlass(theme: theme, style: glassStyle, cornerRadius: 12, shadowRadius: 8, shadowY: 2)
         .onAppear {
             seedFindQueryFromSelectionIfAvailable()
             DispatchQueue.main.async {
@@ -1066,7 +1119,7 @@ public struct MipsEditorPaneView: View {
                     .padding(.vertical, 6)
                 }
             }
-            .background(theme.surfaceColor.opacity(0.85))
+            .background(theme.surfaceColor.opacity(reduceTransparency ? 0.94 : 0.48))
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.size.height
             } action: { newHeight in
@@ -1079,13 +1132,15 @@ public struct MipsEditorPaneView: View {
             }
         }
         .frame(width: popupWidth)
-        .background(theme.elevatedColor)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .marsFloatingGlass(
+            theme: theme,
+            style: glassStyle,
+            cornerRadius: 11,
+            tintOpacityOverride: min(0.84, glassStyle.floatingTintOpacity + 0.14),
+            shadowRadius: 18,
+            shadowY: 8
         )
-        .shadow(color: .black.opacity(0.48), radius: 12, x: 0, y: 6)
         .offset(x: clampedX, y: clampedY)
     }
 
@@ -1137,12 +1192,16 @@ public struct MipsEditorPaneView: View {
         .padding(.horizontal, 6)
         .frame(height: rowHeight)
         .background(
-            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                 .fill(
                     isSelected
-                        ? theme.accentColor.opacity(0.24)
-                        : (isHovered ? Color.white.opacity(0.06) : Color.clear)
+                        ? theme.accentColor.opacity(0.28)
+                        : (isHovered ? Color.white.opacity(0.08) : Color.clear)
                 )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .strokeBorder(isSelected ? theme.accentColor.opacity(0.46) : Color.clear, lineWidth: 0.75)
         )
         .contentShape(Rectangle())
         .onHover { hovering in
@@ -1193,27 +1252,60 @@ public struct MipsEditorPaneView: View {
     }
 
     private var emptyEditorState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "cpu")
-                .font(.system(size: 40 * s, weight: .light))
-                .foregroundStyle(theme.accentColor.opacity(0.8))
-            Text("No MIPS File Open")
-                .font(workspace.uiFont(18, weight: .semibold))
-            Text("Create a new assembly program, pick a starter template, or open an existing .asm / .s file.")
-                .font(workspace.uiFont(13))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380 * s)
-            GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 10) {
-                    Button("New File") { workspace.newDocument() }
-                        .buttonStyle(.glassProminent)
-                    Button("Open File…") { workspace.openFilePanel() }
-                        .buttonStyle(.glass)
-                    Button("Templates…") { workspace.showTemplateSheet = true }
-                        .buttonStyle(.glass)
+        ZStack {
+            MarsAmbientAuraBackground(theme: theme, glassStyle: glassStyle)
+
+            VStack(spacing: 16) {
+                MarsGlassIconBadge(
+                    systemName: "cpu",
+                    tint: theme.accentColor,
+                    size: 58 * s,
+                    iconSize: 26 * s,
+                    cornerRadius: 16
+                )
+
+                VStack(spacing: 6) {
+                    Text("No MIPS File Open")
+                        .font(workspace.uiFont(18, weight: .semibold))
+                    Text("Create a new assembly program, pick a starter template, or open an existing .asm / .s file.")
+                        .font(workspace.uiFont(12.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 360 * s)
                 }
+
+                GlassEffectContainer(spacing: 10) {
+                    HStack(spacing: 10) {
+                        Button {
+                            workspace.newDocument()
+                        } label: {
+                            Label("New File", systemImage: "doc.badge.plus")
+                                .foregroundStyle(theme.prominentForeground(for: controlActiveState))
+                        }
+                        .buttonStyle(.glassProminent)
+
+                        Button("Open File…") { workspace.openFilePanel() }
+                            .buttonStyle(.glass)
+
+                        Button("Templates…") { workspace.showTemplateSheet = true }
+                            .buttonStyle(.glass)
+                    }
+                }
+
+                HStack(spacing: 14) {
+                    Text("⌘N New")
+                    Text("•")
+                    Text("⌘O Open")
+                    Text("•")
+                    Text("⇧⌘N Templates")
+                }
+                .font(workspace.monoFont(10.5))
+                .foregroundStyle(theme.mutedTextColor.opacity(0.85))
             }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 28)
+            .marsFloatingGlass(theme: theme, style: glassStyle, cornerRadius: 20, shadowRadius: 24, shadowY: 10)
+            .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1231,6 +1323,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
     let liveDiagnostics: [MipsLiveDiagnostic]
     let breakpointLines: Set<Int>
     let breakpointsEnabled: Bool
+    let activePCLine: Int?
     let showFindBar: Bool
     let findQuery: String
     let replaceQuery: String
@@ -1287,7 +1380,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             textView.suspendCursorAnimations()
         }
 
-        let appearanceKey = "\(theme.id)|\(themeRevision)|\(settings.editorFontFamily)|\(settings.editorFontSize)|\(settings.uiScale)|\(settings.editorTabSize)|\(settings.autoIndent)|\(settings.highlightCurrentLine)|\(settings.showLineNumbers)|\(settings.cursorStyle.rawValue)|\(settings.cursorBlinkMode.rawValue)|\(settings.typingEffectsEnabled)|\(settings.smoothCursorEnabled)|\(settings.cursorTrailEnabled)|\(settings.keystrokeGlowEnabled)|\(settings.activeLineGlowEnabled)"
+        let appearanceKey = "\(theme.id)|\(themeRevision)|\(settings.glassStyle.rawValue)|\(settings.editorFontFamily)|\(settings.editorFontSize)|\(settings.uiScale)|\(settings.editorTabSize)|\(settings.autoIndent)|\(settings.highlightCurrentLine)|\(settings.showLineNumbers)|\(settings.cursorStyle.rawValue)|\(settings.cursorBlinkMode.rawValue)|\(settings.cursorTrailStyle.rawValue)|\(settings.keystrokeFXStyle.rawValue)|\(settings.cursorGlowIntensity.rawValue)|\(settings.typingEffectsEnabled)|\(settings.smoothCursorEnabled)|\(settings.cursorTrailEnabled)|\(settings.keystrokeGlowEnabled)|\(settings.activeLineGlowEnabled)|\(settings.cursorJumpPingEnabled)|\(settings.syntaxAdaptiveCaretEnabled)"
         if session.lastAppearanceKey != appearanceKey {
             session.lastAppearanceKey = appearanceKey
             scrollView.backgroundColor = theme.canvasNSColor
@@ -1325,6 +1418,10 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
         coord.updateDiagnostics(errors: errors, live: liveDiagnostics)
         coord.updateBreakpoints(lines: breakpointLines, enabled: breakpointsEnabled)
+        if rulerView.activePCLine != activePCLine {
+            rulerView.activePCLine = activePCLine
+            rulerView.needsDisplay = true
+        }
         coord.syncSearchHighlightsIfNeeded(notifyAsync: true)
 
         if !settings.popupInstructionGuidance || !isEditorActive {
@@ -1508,6 +1605,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
             ruler.updateRuleThicknessIfNeeded()
             tv.updateMatchedParens()
+            tv.updateSymbolOccurrences(suppressed: parent.showFindBar && !parent.findQuery.isEmpty)
             tv.invalidateSelectionVisuals()
             tv.refreshCursorTarget(immediate: true)
             lastSearchQueryKey = ""
@@ -1565,6 +1663,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
             updateCursorLocation(asyncIfNeeded: false)
             tv.updateMatchedParens()
+            tv.updateSymbolOccurrences(suppressed: parent.showFindBar && !parent.findQuery.isEmpty)
             tv.invalidateSelectionVisuals()
             tv.refreshCursorTarget(immediate: false)
             rulerView?.updateRuleThicknessIfNeeded()
@@ -1578,6 +1677,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             let previousLine = parent.document.cursorLine
             updateCursorLocation(asyncIfNeeded: false)
             tv.updateMatchedParens()
+            tv.updateSymbolOccurrences(suppressed: parent.showFindBar && !parent.findQuery.isEmpty)
             tv.invalidateSelectionVisuals()
             tv.refreshCursorTarget(immediate: false)
             if parent.document.cursorLine != previousLine {
@@ -1686,6 +1786,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 tv.replaceCharacters(in: replaceRange, with: insertion)
                 tv.undoManager?.setActionName("Autocomplete")
                 tv.didChangeText()
+                tv.spawnAutocompleteFX()
                 let newPrefix = tv.currentLineBeforeCaret()
                 parent.completionController.dismissAfterAccept(newBeforeCaret: newPrefix)
                 tv.window?.makeFirstResponder(tv)
@@ -1773,21 +1874,35 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
         private func updateCursorLocation(asyncIfNeeded: Bool) {
             guard let tv = textView else { return }
             let ns = tv.string as NSString
-            let loc = min(tv.selectedRange().location, ns.length)
+            let sel = tv.selectedRange()
+            let loc = min(sel.location, ns.length)
             let line = tv.lineNumber(forUTF16Offset: loc)
             let lineStart = tv.lineStartUTF16Offset(forLine: line)
             let col = max(1, (loc - lineStart) + 1)
+            let selLen = max(0, min(sel.length, ns.length - loc))
+            let selLines: Int
+            if selLen > 0 {
+                let endOffset = max(loc, min(ns.length, loc + selLen - 1))
+                let endLine = tv.lineNumber(forUTF16Offset: endOffset)
+                selLines = max(1, endLine - line + 1)
+            } else {
+                selLines = 0
+            }
             let doc = parent.document
 
-            if doc.cursorLine != line || doc.cursorColumn != col {
+            if doc.cursorLine != line || doc.cursorColumn != col || doc.selectionLength != selLen || doc.selectedLineCount != selLines {
                 if asyncIfNeeded {
                     DispatchQueue.main.async {
                         if doc.cursorLine != line { doc.cursorLine = line }
                         if doc.cursorColumn != col { doc.cursorColumn = col }
+                        if doc.selectionLength != selLen { doc.selectionLength = selLen }
+                        if doc.selectedLineCount != selLines { doc.selectedLineCount = selLines }
                     }
                 } else {
                     if doc.cursorLine != line { doc.cursorLine = line }
                     if doc.cursorColumn != col { doc.cursorColumn = col }
+                    if doc.selectionLength != selLen { doc.selectionLength = selLen }
+                    if doc.selectedLineCount != selLines { doc.selectedLineCount = selLines }
                 }
             }
         }
@@ -1825,6 +1940,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 tv.setSelectedRange(newCaret)
                 tv.scrollRangeToVisible(newCaret)
                 tv.refreshCursorTarget(immediate: false)
+                tv.spawnAutocompleteFX()
                 tv.window?.makeFirstResponder(tv)
             }
         }
@@ -1872,6 +1988,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 tv.showFindIndicator(for: contentRange)
             }
             tv.refreshCursorTarget(immediate: false)
+            tv.spawnJumpPing()
             tv.window?.makeFirstResponder(tv)
         }
 
@@ -1882,6 +1999,8 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             guard key != lastSearchQueryKey else { return }
             lastSearchQueryKey = key
             recomputeSearchMatches(notifyAsync: notifyAsync)
+            textView?.updateSymbolOccurrences(suppressed: parent.showFindBar && !parent.findQuery.isEmpty)
+            textView?.invalidateSelectionVisuals()
         }
 
         func recomputeSearchMatches(notifyAsync: Bool) {
@@ -2283,21 +2402,80 @@ enum MipsSyntaxHighlighter {
 // MARK: - Zero-Idle-CPU GPU Caret & Transient ProMotion FX Overlay
 
 final class CursorEffectsOverlayView: NSView {
-    struct SparkParticle {
+    enum KeystrokeKind {
+        case insert
+        case delete
+        case newline
+        case autocomplete
+    }
+
+    private enum ParticleGlyph {
+        case spark
+        case prism(rotation: CGFloat, spin: CGFloat)
+        case bitZero
+        case bitOne
+    }
+
+    private struct SparkParticle {
         var x: CGFloat
         var y: CGFloat
         var vx: CGFloat
         var vy: CGFloat
+        var gravity: CGFloat
         var life: CGFloat
         var maxLife: CGFloat
         var size: CGFloat
+        var color: NSColor
+        var glyph: ParticleGlyph
     }
 
-    struct KeyGlowRipple {
+    private struct KeyGlowRipple {
         var center: CGPoint
         var life: CGFloat
         var maxLife: CGFloat
         var maxRadius: CGFloat
+        var strokedOnly: Bool
+        var lineWidth: CGFloat
+        var color: NSColor
+    }
+
+    private struct TrailSample {
+        var rect: CGRect
+        var age: CGFloat
+        var maxAge: CGFloat
+    }
+
+    private struct GhostEcho {
+        var rect: CGRect
+        var age: CGFloat
+        var maxAge: CGFloat
+        var color: NSColor
+    }
+
+    private struct BeamSegment {
+        var start: CGPoint
+        var end: CGPoint
+        var thickness: CGFloat
+        var age: CGFloat
+        var maxAge: CGFloat
+        var color: NSColor
+    }
+
+    private struct LineSweepFlash {
+        var origin: CGPoint
+        var width: CGFloat
+        var height: CGFloat
+        var age: CGFloat
+        var maxAge: CGFloat
+        var color: NSColor
+    }
+
+    private struct JumpPing {
+        var center: CGPoint
+        var age: CGFloat
+        var maxAge: CGFloat
+        var maxRadius: CGFloat
+        var color: NSColor
     }
 
     var cursorStyle: MarsCursorStyle = .bar {
@@ -2305,6 +2483,20 @@ final class CursorEffectsOverlayView: NSView {
     }
     var blinkMode: MarsCursorBlinkMode = .smoothPulse {
         didSet { if oldValue != blinkMode { updateIdleBlinkState() } }
+    }
+    var trailStyle: MarsCursorTrailStyle = .comet {
+        didSet {
+            if oldValue != trailStyle {
+                trailSamples.removeAll(keepingCapacity: true)
+                ghostEchoes.removeAll(keepingCapacity: true)
+                beams.removeAll(keepingCapacity: true)
+                invalidateFXDirtyRect()
+            }
+        }
+    }
+    var keystrokeFXStyle: MarsKeystrokeFXStyle = .ember
+    var glowIntensity: MarsCursorGlowIntensity = .balanced {
+        didSet { if oldValue != glowIntensity { updateCaretLayerAppearance() } }
     }
     var effectsMasterEnabled: Bool = true {
         didSet {
@@ -2316,9 +2508,24 @@ final class CursorEffectsOverlayView: NSView {
     var smoothCursorEnabled: Bool = true
     var cursorTrailEnabled: Bool = true
     var keystrokeGlowEnabled: Bool = true
+    var jumpPingEnabled: Bool = true
+    var isPreviewMode: Bool = false
+
     var accentColor: NSColor = NSColor(hex: 0xFF6B47) {
-        didSet { updateCaretLayerAppearance() }
+        didSet {
+            if oldValue != accentColor {
+                updateCaretLayerAppearance()
+            }
+        }
     }
+    var secondaryAccentColor: NSColor = NSColor(hex: 0xFF5A36)
+    var syntaxPalette: [NSColor] = [
+        NSColor(hex: 0xFF7B54),
+        NSColor(hex: 0xFFC56C),
+        NSColor(hex: 0x5CE1E6),
+        NSColor(hex: 0xD685FF)
+    ]
+
     var isFocused: Bool = false {
         didSet {
             if oldValue != isFocused {
@@ -2338,12 +2545,21 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     private let cursorLayer = CALayer()
+    private let coreHighlightLayer = CALayer()
     private var currentRect: CGRect = .zero
     private var previousRect: CGRect = .zero
+    private var trailingTopRect: CGRect = .zero
+    private var trailingBottomRect: CGRect = .zero
     private var targetRect: CGRect = .zero
+    private var glideVelocity: CGPoint = .zero
     private var lastDrawnFXDirtyRect: CGRect = .null
     private var hasInitializedRect = false
     private var trailAlpha: CGFloat = 0
+    private var trailSamples: [TrailSample] = []
+    private var ghostEchoes: [GhostEcho] = []
+    private var beams: [BeamSegment] = []
+    private var lineSweeps: [LineSweepFlash] = []
+    private var jumpPings: [JumpPing] = []
     private var particles: [SparkParticle] = []
     private var ripples: [KeyGlowRipple] = []
 
@@ -2356,23 +2572,29 @@ final class CursorEffectsOverlayView: NSView {
     private var classicBlinkVisible: Bool = true
 
     private static let pulseAnimationKey = "marsSmoothPulse"
+    private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
     }
 
     private var canAnimateAndShowCaret: Bool {
-        guard hasInitializedRect, !isHidden, isFocused else { return false }
-        guard NSApp.isActive else { return false }
-        guard let win = window, win.isKeyWindow, win.occlusionState.contains(.visible) else { return false }
-        return true
+        guard hasInitializedRect, !isHidden else { return false }
+        guard let win = window, win.occlusionState.contains(.visible) else { return false }
+        if isPreviewMode {
+            return NSApp.isActive && win.isVisible
+        }
+        return isFocused && NSApp.isActive && win.isKeyWindow
     }
 
     private var hasTransientMotion: Bool {
         guard !reduceMotion else { return false }
         if hasInitializedRect && currentRect != targetRect { return true }
         if trailAlpha > 0.01 { return true }
+        if !trailSamples.isEmpty || !ghostEchoes.isEmpty || !beams.isEmpty { return true }
+        if !lineSweeps.isEmpty || !jumpPings.isEmpty { return true }
         if !ripples.isEmpty || !particles.isEmpty { return true }
+        if abs(glideVelocity.x) > 4 || abs(glideVelocity.y) > 4 { return true }
         return false
     }
 
@@ -2403,6 +2625,9 @@ final class CursorEffectsOverlayView: NSView {
 
         cursorLayer.zPosition = 10
         cursorLayer.isHidden = true
+        coreHighlightLayer.backgroundColor = NSColor.white.cgColor
+        coreHighlightLayer.isHidden = true
+        cursorLayer.addSublayer(coreHighlightLayer)
         layer?.addSublayer(cursorLayer)
 
         installAppObservers()
@@ -2460,6 +2685,9 @@ final class CursorEffectsOverlayView: NSView {
                 if self.reduceMotion {
                     self.clearTransientFX()
                     self.currentRect = self.targetRect
+                    self.trailingTopRect = self.targetRect
+                    self.trailingBottomRect = self.targetRect
+                    self.glideVelocity = .zero
                     self.stopDisplayLink()
                 }
                 self.updateCaretLayerAppearance()
@@ -2523,8 +2751,21 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     private func clearTransientFX() {
-        let hadFX = trailAlpha > 0.01 || !ripples.isEmpty || !particles.isEmpty
+        let hadFX = trailAlpha > 0.01
+            || !trailSamples.isEmpty
+            || !ghostEchoes.isEmpty
+            || !beams.isEmpty
+            || !lineSweeps.isEmpty
+            || !jumpPings.isEmpty
+            || !ripples.isEmpty
+            || !particles.isEmpty
         trailAlpha = 0
+        glideVelocity = .zero
+        trailSamples.removeAll()
+        ghostEchoes.removeAll()
+        beams.removeAll()
+        lineSweeps.removeAll()
+        jumpPings.removeAll()
         ripples.removeAll()
         particles.removeAll()
         if hadFX {
@@ -2532,16 +2773,27 @@ final class CursorEffectsOverlayView: NSView {
         }
     }
 
-    func updateTargetRect(_ rect: CGRect, immediate: Bool) {
+    func updateTargetRect(_ rect: CGRect, immediate: Bool, allowAutoPing: Bool = true) {
         guard rect.height > 0 else { return }
         let allowGlide = effectsMasterEnabled && smoothCursorEnabled && !reduceMotion && canAnimateAndShowCaret
 
         if !hasInitializedRect || immediate || !allowGlide {
+            let oldRect = currentRect
+            let wasInit = hasInitializedRect
             previousRect = rect
             currentRect = rect
+            trailingTopRect = rect
+            trailingBottomRect = rect
             targetRect = rect
+            glideVelocity = .zero
             trailAlpha = 0
             hasInitializedRect = true
+            if wasInit && allowAutoPing && effectsMasterEnabled && jumpPingEnabled && !reduceMotion && canAnimateAndShowCaret {
+                let dist = hypot(rect.midX - oldRect.midX, rect.midY - oldRect.midY)
+                if dist > max(72, rect.height * 3.6) {
+                    spawnJumpPing(at: rect)
+                }
+            }
             updateCaretLayerAppearance()
             if hasTransientMotion && canAnimateAndShowCaret {
                 ensureDisplayLinkRunning()
@@ -2553,13 +2805,67 @@ final class CursorEffectsOverlayView: NSView {
             let dx = rect.midX - currentRect.midX
             let dy = rect.midY - currentRect.midY
             let dist = hypot(dx, dy)
-            if dist > 2.5 {
+            if dist > 2.0 {
                 previousRect = currentRect
-                trailAlpha = cursorTrailEnabled ? min(0.62, max(0.24, dist / 90.0)) : 0
+                if cursorTrailEnabled {
+                    trailAlpha = min(0.86, max(0.32, dist / 68.0))
+                    switch trailStyle {
+                    case .comet:
+                        let shaped = shapedRect(from: currentRect)
+                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: min(0.22, max(0.11, dist / 950.0))))
+                        if trailSamples.count > 12 {
+                            trailSamples.removeFirst(trailSamples.count - 12)
+                        }
+                    case .elastic:
+                        break
+                    case .ghosts:
+                        let count = min(5, max(1, Int(dist / max(12, rect.width * 1.4))))
+                        for step in 0..<count {
+                            let t = CGFloat(step) / CGFloat(max(1, count))
+                            let interp = CGRect(
+                                x: currentRect.origin.x + (rect.origin.x - currentRect.origin.x) * t,
+                                y: currentRect.origin.y + (rect.origin.y - currentRect.origin.y) * t,
+                                width: currentRect.width,
+                                height: currentRect.height
+                            )
+                            ghostEchoes.append(GhostEcho(
+                                rect: shapedRect(from: interp),
+                                age: t * 0.03,
+                                maxAge: 0.19 + (1.0 - t) * 0.06,
+                                color: accentColor
+                            ))
+                        }
+                        if ghostEchoes.count > 10 {
+                            ghostEchoes.removeFirst(ghostEchoes.count - 10)
+                        }
+                    case .laser:
+                        if dist > 6.0 {
+                            let fromS = shapedRect(from: currentRect)
+                            let toS = shapedRect(from: rect)
+                            beams.append(BeamSegment(
+                                start: CGPoint(x: fromS.midX, y: fromS.midY),
+                                end: CGPoint(x: toS.midX, y: toS.midY),
+                                thickness: min(max(3.2, fromS.height * 0.34), 6.5),
+                                age: 0,
+                                maxAge: min(0.24, max(0.13, dist / 1400.0)),
+                                color: accentColor
+                            ))
+                            if beams.count > 6 {
+                                beams.removeFirst(beams.count - 6)
+                            }
+                        }
+                    }
+                } else {
+                    trailAlpha = 0
+                }
+
+                // Auto sonar ping when jumping across several lines or far along a long line
+                if allowAutoPing && jumpPingEnabled && (abs(dy) > rect.height * 3.2 || dist > 260) {
+                    spawnJumpPing(at: rect)
+                }
             }
             targetRect = rect
             if hasTransientMotion {
-                // Keep caret solid at full opacity while gliding
                 pauseIdleBlinkDuringMotion()
                 updateCaretLayerAppearance()
                 ensureDisplayLinkRunning()
@@ -2571,23 +2877,189 @@ final class CursorEffectsOverlayView: NSView {
         }
     }
 
-    func spawnKeystrokeFX(at rect: CGRect) {
-        guard effectsMasterEnabled && keystrokeGlowEnabled && !reduceMotion && canAnimateAndShowCaret && rect.height > 0 else { return }
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        ripples.append(KeyGlowRipple(center: c, life: 0, maxLife: 0.24, maxRadius: max(12, rect.height * 0.85)))
-        if ripples.count > 10 { ripples.removeFirst(ripples.count - 10) }
-
-        for _ in 0..<4 {
-            let angle = CGFloat.random(in: 0..<(2 * .pi))
-            let speed = CGFloat.random(in: 18...52)
-            particles.append(SparkParticle(
-                x: c.x, y: c.y,
-                vx: cos(angle) * speed, vy: sin(angle) * speed - 10,
-                life: 0, maxLife: CGFloat.random(in: 0.20...0.34),
-                size: CGFloat.random(in: 1.8...3.0)
-            ))
+    func spawnJumpPing(at rect: CGRect) {
+        guard effectsMasterEnabled && jumpPingEnabled && !reduceMotion && canAnimateAndShowCaret && rect.height > 0 else { return }
+        let shaped = shapedRect(from: rect)
+        let center = CGPoint(x: shaped.midX, y: shaped.midY)
+        jumpPings.append(JumpPing(
+            center: center,
+            age: 0,
+            maxAge: 0.38,
+            maxRadius: max(22, rect.height * 1.45),
+            color: accentColor
+        ))
+        if jumpPings.count > 3 {
+            jumpPings.removeFirst(jumpPings.count - 3)
         }
-        if particles.count > 40 { particles.removeFirst(particles.count - 40) }
+        ensureDisplayLinkRunning()
+        invalidateFXDirtyRect()
+    }
+
+    func spawnKeystrokeFX(at rect: CGRect, kind: KeystrokeKind = .insert) {
+        guard effectsMasterEnabled && keystrokeGlowEnabled && !reduceMotion && canAnimateAndShowCaret && rect.height > 0 else { return }
+        let shaped = shapedRect(from: rect)
+        let c = CGPoint(x: shaped.midX, y: shaped.midY)
+
+        if kind == .newline {
+            lineSweeps.append(LineSweepFlash(
+                origin: CGPoint(x: rect.minX, y: rect.minY + 1),
+                width: max(95, rect.height * 7.5),
+                height: max(10, rect.height - 2),
+                age: 0,
+                maxAge: 0.24,
+                color: accentColor
+            ))
+            if lineSweeps.count > 3 { lineSweeps.removeFirst(lineSweeps.count - 3) }
+            ripples.append(KeyGlowRipple(
+                center: c,
+                life: 0,
+                maxLife: 0.24,
+                maxRadius: max(13, rect.height * 0.90),
+                strokedOnly: true,
+                lineWidth: 1.35,
+                color: accentColor
+            ))
+            ensureDisplayLinkRunning()
+            invalidateFXDirtyRect()
+            return
+        }
+
+        if kind == .delete {
+            // Subtle inward-contracting sparks on backspace/delete
+            for _ in 0..<3 {
+                let angle = CGFloat.random(in: 0..<(2 * .pi))
+                let dist = CGFloat.random(in: 8...15)
+                let sx = c.x + cos(angle) * dist
+                let sy = c.y + sin(angle) * dist
+                let speed = dist / 0.17
+                particles.append(SparkParticle(
+                    x: sx, y: sy,
+                    vx: -cos(angle) * speed,
+                    vy: -sin(angle) * speed,
+                    gravity: 0,
+                    life: 0,
+                    maxLife: 0.17,
+                    size: CGFloat.random(in: 1.6...2.4),
+                    color: secondaryAccentColor.blended(withFraction: 0.25, of: .white) ?? secondaryAccentColor,
+                    glyph: .spark
+                ))
+            }
+            if particles.count > 56 { particles.removeFirst(particles.count - 56) }
+            ensureDisplayLinkRunning()
+            invalidateFXDirtyRect()
+            return
+        }
+
+        let isAuto = (kind == .autocomplete)
+        switch keystrokeFXStyle {
+        case .ember:
+            ripples.append(KeyGlowRipple(
+                center: c,
+                life: 0,
+                maxLife: isAuto ? 0.30 : 0.22,
+                maxRadius: max(12, rect.height * (isAuto ? 1.25 : 0.88)),
+                strokedOnly: false,
+                lineWidth: 0,
+                color: accentColor
+            ))
+            let sparkCount = isAuto ? 8 : 5
+            for i in 0..<sparkCount {
+                let angle = CGFloat.random(in: 0..<(2 * .pi))
+                let speed = CGFloat.random(in: isAuto ? 28...76 : 18...56)
+                let col = (i % 3 == 0)
+                    ? (accentColor.blended(withFraction: 0.45, of: .white) ?? accentColor)
+                    : (i % 2 == 0 ? accentColor : secondaryAccentColor)
+                particles.append(SparkParticle(
+                    x: c.x, y: c.y,
+                    vx: cos(angle) * speed,
+                    vy: sin(angle) * speed - 14,
+                    gravity: 58,
+                    life: 0,
+                    maxLife: CGFloat.random(in: 0.20...0.36),
+                    size: CGFloat.random(in: 1.8...3.1),
+                    color: col,
+                    glyph: .spark
+                ))
+            }
+
+        case .ripple:
+            ripples.append(KeyGlowRipple(
+                center: c,
+                life: 0,
+                maxLife: isAuto ? 0.34 : 0.26,
+                maxRadius: max(14, rect.height * (isAuto ? 1.35 : 0.98)),
+                strokedOnly: true,
+                lineWidth: isAuto ? 1.7 : 1.35,
+                color: accentColor
+            ))
+            if isAuto {
+                ripples.append(KeyGlowRipple(
+                    center: c,
+                    life: -0.05,
+                    maxLife: 0.32,
+                    maxRadius: max(18, rect.height * 1.65),
+                    strokedOnly: true,
+                    lineWidth: 1.0,
+                    color: secondaryAccentColor
+                ))
+            }
+
+        case .prism:
+            ripples.append(KeyGlowRipple(
+                center: c,
+                life: 0,
+                maxLife: 0.22,
+                maxRadius: max(11, rect.height * 0.78),
+                strokedOnly: true,
+                lineWidth: 1.1,
+                color: accentColor
+            ))
+            let shardCount = isAuto ? 9 : 5
+            let palette = syntaxPalette.isEmpty ? [accentColor] : syntaxPalette
+            for i in 0..<shardCount {
+                let angle = CGFloat.random(in: 0..<(2 * .pi))
+                let speed = CGFloat.random(in: isAuto ? 32...82 : 20...58)
+                let col = palette[(i + Int.random(in: 0..<palette.count)) % palette.count]
+                particles.append(SparkParticle(
+                    x: c.x, y: c.y,
+                    vx: cos(angle) * speed,
+                    vy: sin(angle) * speed - 10,
+                    gravity: 34,
+                    life: 0,
+                    maxLife: CGFloat.random(in: 0.24...0.40),
+                    size: CGFloat.random(in: 2.6...4.0),
+                    color: col,
+                    glyph: .prism(
+                        rotation: CGFloat.random(in: 0..<CGFloat.pi),
+                        spin: CGFloat.random(in: -8...8)
+                    )
+                ))
+            }
+
+        case .binary:
+            let bitCount = isAuto ? 6 : 3
+            for i in 0..<bitCount {
+                let spreadX = CGFloat.random(in: -22...22)
+                let speedY = CGFloat.random(in: -48 ... -22)
+                let isOne = Bool.random()
+                let col = (i == 0) ? accentColor : secondaryAccentColor
+                particles.append(SparkParticle(
+                    x: c.x + CGFloat.random(in: -4...4),
+                    y: c.y + CGFloat.random(in: -4...2),
+                    vx: spreadX,
+                    vy: speedY,
+                    gravity: -6,
+                    life: 0,
+                    maxLife: CGFloat.random(in: 0.30...0.46),
+                    size: CGFloat.random(in: 4.4...5.6),
+                    color: col,
+                    glyph: isOne ? .bitOne : .bitZero
+                ))
+            }
+        }
+
+        if ripples.count > 12 { ripples.removeFirst(ripples.count - 12) }
+        if particles.count > 56 { particles.removeFirst(particles.count - 56) }
         ensureDisplayLinkRunning()
         invalidateFXDirtyRect()
     }
@@ -2602,26 +3074,117 @@ final class CursorEffectsOverlayView: NSView {
             return
         }
 
-        let drawRect = shapedRect(from: currentRect)
+        var drawRect = shapedRect(from: currentRect)
+
+        // Subtle kinetic velocity stretch while gliding smoothly
+        if effectsMasterEnabled && smoothCursorEnabled && !reduceMotion {
+            let speedX = min(1.0, abs(glideVelocity.x) / 680.0)
+            let speedY = min(1.0, abs(glideVelocity.y) / 680.0)
+            switch cursorStyle {
+            case .bar, .thickBar:
+                let extraW = speedX * 2.2
+                let extraH = speedY * 2.6 - speedX * 1.1
+                drawRect = CGRect(
+                    x: drawRect.minX - (glideVelocity.x > 0 ? extraW * 0.65 : extraW * 0.35),
+                    y: drawRect.minY - extraH * 0.5,
+                    width: max(1.8, drawRect.width + extraW),
+                    height: max(8, drawRect.height + extraH)
+                )
+            case .underline:
+                let extraW = speedX * 3.5
+                drawRect = CGRect(
+                    x: drawRect.minX - (glideVelocity.x > 0 ? extraW * 0.6 : extraW * 0.4),
+                    y: drawRect.minY,
+                    width: drawRect.width + extraW,
+                    height: drawRect.height
+                )
+            case .block, .hollowBlock:
+                break
+            }
+        }
+
         cursorLayer.isHidden = false
         cursorLayer.frame = drawRect
 
+        let showInnerCore = effectsMasterEnabled && !reduceMotion && glowIntensity != .off
+        let coreOpacity = Float(glowIntensity.innerCoreOpacity)
+
         switch cursorStyle {
-        case .bar, .thickBar, .underline:
+        case .bar:
             cursorLayer.backgroundColor = accentColor.cgColor
             cursorLayer.borderWidth = 0
             cursorLayer.borderColor = nil
             cursorLayer.cornerRadius = min(drawRect.width, drawRect.height) / 2.0
+            coreHighlightLayer.isHidden = !showInnerCore
+            if showInnerCore {
+                let insetX = max(0.55, (drawRect.width - 0.85) * 0.5)
+                coreHighlightLayer.frame = CGRect(
+                    x: insetX,
+                    y: 2.0,
+                    width: max(0.7, drawRect.width - insetX * 2),
+                    height: max(2, drawRect.height - 4.0)
+                )
+                coreHighlightLayer.cornerRadius = coreHighlightLayer.frame.width * 0.5
+                coreHighlightLayer.opacity = coreOpacity * 0.85
+            }
+
+        case .thickBar:
+            cursorLayer.backgroundColor = accentColor.cgColor
+            cursorLayer.borderWidth = 0
+            cursorLayer.borderColor = nil
+            cursorLayer.cornerRadius = min(drawRect.width, drawRect.height) / 2.0
+            coreHighlightLayer.isHidden = !showInnerCore
+            if showInnerCore {
+                coreHighlightLayer.frame = CGRect(
+                    x: drawRect.width * 0.30,
+                    y: 2.2,
+                    width: max(1.0, drawRect.width * 0.40),
+                    height: max(2, drawRect.height - 4.4)
+                )
+                coreHighlightLayer.cornerRadius = coreHighlightLayer.frame.width * 0.5
+                coreHighlightLayer.opacity = coreOpacity * 0.72
+            }
+
+        case .underline:
+            cursorLayer.backgroundColor = accentColor.cgColor
+            cursorLayer.borderWidth = 0
+            cursorLayer.borderColor = nil
+            cursorLayer.cornerRadius = min(drawRect.width, drawRect.height) / 2.0
+            coreHighlightLayer.isHidden = !showInnerCore
+            if showInnerCore {
+                coreHighlightLayer.frame = CGRect(
+                    x: 1.5,
+                    y: max(0.5, drawRect.height * 0.25),
+                    width: max(2, drawRect.width - 3.0),
+                    height: max(0.8, drawRect.height * 0.42)
+                )
+                coreHighlightLayer.cornerRadius = coreHighlightLayer.frame.height * 0.5
+                coreHighlightLayer.opacity = coreOpacity * 0.8
+            }
+
         case .block:
-            cursorLayer.backgroundColor = accentColor.withAlphaComponent(0.32).cgColor
+            cursorLayer.backgroundColor = accentColor.withAlphaComponent(0.30).cgColor
             cursorLayer.borderColor = accentColor.withAlphaComponent(0.95).cgColor
             cursorLayer.borderWidth = 1.5
-            cursorLayer.cornerRadius = 3.0
+            cursorLayer.cornerRadius = 3.5
+            coreHighlightLayer.isHidden = !showInnerCore
+            if showInnerCore {
+                coreHighlightLayer.frame = CGRect(x: 2.0, y: 1.5, width: max(2, drawRect.width - 4.0), height: 1.0)
+                coreHighlightLayer.cornerRadius = 0.5
+                coreHighlightLayer.opacity = coreOpacity * 0.55
+            }
+
+        case .hollowBlock:
+            cursorLayer.backgroundColor = accentColor.withAlphaComponent(0.06).cgColor
+            cursorLayer.borderColor = accentColor.withAlphaComponent(0.98).cgColor
+            cursorLayer.borderWidth = 1.75
+            cursorLayer.cornerRadius = 3.5
+            coreHighlightLayer.isHidden = true
         }
 
-        if effectsMasterEnabled && !reduceMotion {
-            cursorLayer.shadowColor = accentColor.withAlphaComponent(0.60).cgColor
-            cursorLayer.shadowRadius = 4.5
+        if effectsMasterEnabled && !reduceMotion && glowIntensity != .off {
+            cursorLayer.shadowColor = accentColor.withAlphaComponent(glowIntensity.shadowAlpha).cgColor
+            cursorLayer.shadowRadius = glowIntensity.shadowRadius
             cursorLayer.shadowOpacity = 1.0
             cursorLayer.shadowOffset = .zero
         } else {
@@ -2662,8 +3225,8 @@ final class CursorEffectsOverlayView: NSView {
             // Pure GPU-composited Core Animation pulse -> ~0% idle CPU!
             let pulse = CABasicAnimation(keyPath: "opacity")
             pulse.fromValue = 1.0
-            pulse.toValue = 0.22
-            pulse.duration = 0.7
+            pulse.toValue = 0.24
+            pulse.duration = 0.68
             pulse.autoreverses = true
             pulse.repeatCount = .infinity
             pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -2725,20 +3288,46 @@ final class CursorEffectsOverlayView: NSView {
 
     private func computeCurrentFXDirtyBounds() -> CGRect {
         var box = CGRect.null
+        func include(_ r: CGRect) {
+            guard !r.isNull && !r.isEmpty else { return }
+            box = box.isNull ? r : box.union(r)
+        }
+
         if trailAlpha > 0.01 && hasInitializedRect {
-            box = shapedRect(from: currentRect).union(shapedRect(from: previousRect))
+            include(shapedRect(from: currentRect))
+            include(shapedRect(from: previousRect))
+            include(shapedRect(from: trailingTopRect))
+            include(shapedRect(from: trailingBottomRect))
+        }
+        for s in trailSamples {
+            include(s.rect)
+        }
+        for g in ghostEchoes {
+            include(g.rect)
+        }
+        for b in beams {
+            let minX = min(b.start.x, b.end.x) - b.thickness * 2
+            let minY = min(b.start.y, b.end.y) - b.thickness * 2
+            let maxX = max(b.start.x, b.end.x) + b.thickness * 2
+            let maxY = max(b.start.y, b.end.y) + b.thickness * 2
+            include(CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY))
+        }
+        for sw in lineSweeps {
+            include(CGRect(x: sw.origin.x - 4, y: sw.origin.y - 2, width: sw.width + 8, height: sw.height + 4))
+        }
+        for jp in jumpPings {
+            let rad = jp.maxRadius + 4
+            include(CGRect(x: jp.center.x - rad, y: jp.center.y - rad, width: rad * 2, height: rad * 2))
         }
         for r in ripples {
-            let rad = r.maxRadius + 2
-            let rBox = CGRect(x: r.center.x - rad, y: r.center.y - rad, width: rad * 2, height: rad * 2)
-            box = box.isNull ? rBox : box.union(rBox)
+            let rad = r.maxRadius + 3
+            include(CGRect(x: r.center.x - rad, y: r.center.y - rad, width: rad * 2, height: rad * 2))
         }
         for pt in particles {
-            let sz = pt.size + 2
-            let pBox = CGRect(x: pt.x - sz, y: pt.y - sz, width: sz * 2, height: sz * 2)
-            box = box.isNull ? pBox : box.union(pBox)
+            let sz = pt.size + 4
+            include(CGRect(x: pt.x - sz, y: pt.y - sz, width: sz * 2, height: sz * 2))
         }
-        return box.isNull ? .null : box.insetBy(dx: -8, dy: -8)
+        return box.isNull ? .null : box.insetBy(dx: -10, dy: -10)
     }
 
     private func invalidateFXDirtyRect() {
@@ -2762,29 +3351,112 @@ final class CursorEffectsOverlayView: NSView {
         var fxNeedsRedraw = false
 
         if hasInitializedRect && currentRect != targetRect {
+            let oldOrigin = currentRect.origin
             let dx = targetRect.origin.x - currentRect.origin.x
             let dy = targetRect.origin.y - currentRect.origin.y
             let dw = targetRect.width - currentRect.width
             let dh = targetRect.height - currentRect.height
-            if abs(dx) > 0.20 || abs(dy) > 0.20 || abs(dw) > 0.20 || abs(dh) > 0.20 {
-                let factor: CGFloat = (effectsMasterEnabled && smoothCursorEnabled && !reduceMotion) ? (1.0 - exp(-30.0 * dt)) : 1.0
+            if abs(dx) > 0.18 || abs(dy) > 0.18 || abs(dw) > 0.18 || abs(dh) > 0.18 {
+                let factor: CGFloat = (effectsMasterEnabled && smoothCursorEnabled && !reduceMotion)
+                    ? (1.0 - exp(-32.0 * dt))
+                    : 1.0
                 currentRect.origin.x += dx * factor
                 currentRect.origin.y += dy * factor
                 currentRect.size.width += dw * factor
                 currentRect.size.height += dh * factor
+                glideVelocity = CGPoint(
+                    x: (currentRect.origin.x - oldOrigin.x) / dt,
+                    y: (currentRect.origin.y - oldOrigin.y) / dt
+                )
                 caretMoved = true
+
+                if effectsMasterEnabled && cursorTrailEnabled && trailStyle == .comet {
+                    let shaped = shapedRect(from: currentRect)
+                    let shouldAppend: Bool
+                    if let last = trailSamples.last {
+                        shouldAppend = hypot(shaped.midX - last.rect.midX, shaped.midY - last.rect.midY) > 2.5
+                    } else {
+                        shouldAppend = true
+                    }
+                    if shouldAppend {
+                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: 0.14))
+                        if trailSamples.count > 12 { trailSamples.removeFirst(trailSamples.count - 12) }
+                        fxNeedsRedraw = true
+                    }
+                }
             } else {
                 currentRect = targetRect
+                glideVelocity = .zero
                 caretMoved = true
             }
+        } else if abs(glideVelocity.x) > 0.5 || abs(glideVelocity.y) > 0.5 {
+            let decay = exp(-28.0 * dt)
+            glideVelocity.x *= decay
+            glideVelocity.y *= decay
+            if abs(glideVelocity.x) <= 4 && abs(glideVelocity.y) <= 4 {
+                glideVelocity = .zero
+            }
+            caretMoved = true
         }
 
         if trailAlpha > 0.01 {
-            trailAlpha *= exp(-20.0 * dt)
-            let catchup = 1.0 - exp(-26.0 * dt)
+            trailAlpha *= exp(-16.5 * dt)
+            let catchup = 1.0 - exp(-22.0 * dt)
             previousRect.origin.x += (currentRect.origin.x - previousRect.origin.x) * catchup
             previousRect.origin.y += (currentRect.origin.y - previousRect.origin.y) * catchup
-            if trailAlpha <= 0.01 { trailAlpha = 0 }
+            previousRect.size = currentRect.size
+
+            // Asymmetric corner catchup for Neovide-style elastic ribbon
+            let movingUp = targetRect.midY < trailingTopRect.midY - 1
+            let topRate: CGFloat = movingUp ? 25.0 : 14.5
+            let bottomRate: CGFloat = movingUp ? 14.5 : 25.0
+            let tf = 1.0 - exp(-topRate * dt)
+            let bf = 1.0 - exp(-bottomRate * dt)
+            trailingTopRect.origin.x += (currentRect.origin.x - trailingTopRect.origin.x) * tf
+            trailingTopRect.origin.y += (currentRect.origin.y - trailingTopRect.origin.y) * tf
+            trailingTopRect.size = currentRect.size
+            trailingBottomRect.origin.x += (currentRect.origin.x - trailingBottomRect.origin.x) * bf
+            trailingBottomRect.origin.y += (currentRect.origin.y - trailingBottomRect.origin.y) * bf
+            trailingBottomRect.size = currentRect.size
+
+            if trailAlpha <= 0.01 {
+                trailAlpha = 0
+                trailingTopRect = currentRect
+                trailingBottomRect = currentRect
+            }
+            fxNeedsRedraw = true
+        } else if trailingTopRect != currentRect || trailingBottomRect != currentRect {
+            trailingTopRect = currentRect
+            trailingBottomRect = currentRect
+        }
+
+        if !trailSamples.isEmpty {
+            for i in trailSamples.indices { trailSamples[i].age += dt }
+            trailSamples.removeAll { $0.age >= $0.maxAge }
+            fxNeedsRedraw = true
+        }
+
+        if !ghostEchoes.isEmpty {
+            for i in ghostEchoes.indices { ghostEchoes[i].age += dt }
+            ghostEchoes.removeAll { $0.age >= $0.maxAge }
+            fxNeedsRedraw = true
+        }
+
+        if !beams.isEmpty {
+            for i in beams.indices { beams[i].age += dt }
+            beams.removeAll { $0.age >= $0.maxAge }
+            fxNeedsRedraw = true
+        }
+
+        if !lineSweeps.isEmpty {
+            for i in lineSweeps.indices { lineSweeps[i].age += dt }
+            lineSweeps.removeAll { $0.age >= $0.maxAge }
+            fxNeedsRedraw = true
+        }
+
+        if !jumpPings.isEmpty {
+            for i in jumpPings.indices { jumpPings[i].age += dt }
+            jumpPings.removeAll { $0.age >= $0.maxAge }
             fxNeedsRedraw = true
         }
 
@@ -2795,13 +3467,17 @@ final class CursorEffectsOverlayView: NSView {
         }
 
         if !particles.isEmpty {
-            let drag = exp(-5.6 * dt)
+            let drag = exp(-4.8 * dt)
             for i in particles.indices {
                 particles[i].life += dt
                 particles[i].x += particles[i].vx * dt
                 particles[i].y += particles[i].vy * dt
+                particles[i].vy += particles[i].gravity * dt
                 particles[i].vx *= drag
                 particles[i].vy *= drag
+                if case .prism(let rot, let spin) = particles[i].glyph {
+                    particles[i].glyph = .prism(rotation: rot + spin * dt, spin: spin * drag)
+                }
             }
             particles.removeAll { $0.life >= $0.maxLife }
             fxNeedsRedraw = true
@@ -2814,7 +3490,7 @@ final class CursorEffectsOverlayView: NSView {
             invalidateFXDirtyRect()
         }
 
-        // Stop CADisplayLink immediately once all transient motion has settled!
+        // Stop CADisplayLink immediately once all transient motion has settled -> 0.0% idle CPU!
         if !hasTransientMotion {
             stopDisplayLink()
             updateIdleBlinkState()
@@ -2822,46 +3498,382 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Only transient keystroke ripples, spark particles & comet trail draw here.
+        // Only transient motion trails, pings, ripples & particles draw here.
         // The caret itself is rendered exclusively by the GPU-composited `cursorLayer`!
-        guard hasInitializedRect, !reduceMotion, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        guard hasInitializedRect, !reduceMotion, effectsMasterEnabled,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        if effectsMasterEnabled && keystrokeGlowEnabled {
-            for r in ripples {
-                let p = min(1, r.life / r.maxLife)
-                let radius = r.maxRadius * (0.28 + 0.72 * p)
-                let alpha = (1.0 - p) * (1.0 - p) * 0.32
-                ctx.saveGState()
-                let circle = CGRect(x: r.center.x - radius, y: r.center.y - radius, width: radius * 2, height: radius * 2)
-                ctx.setFillColor(accentColor.withAlphaComponent(alpha).cgColor)
-                ctx.fillEllipse(in: circle)
-                ctx.restoreGState()
-            }
+        // 1. Newline horizontal sweep flash
+        for sw in lineSweeps {
+            let p = max(0, min(1, sw.age / sw.maxAge))
+            let eased = 1.0 - pow(1.0 - p, 3.0)
+            let curW = sw.width * (0.25 + 0.75 * eased)
+            let alpha = (1.0 - p) * (1.0 - p) * 0.24
+            let rect = CGRect(x: sw.origin.x, y: sw.origin.y, width: curW, height: sw.height)
+            guard let grad = CGGradient(
+                colorsSpace: Self.sharedColorSpace,
+                colors: [
+                    sw.color.withAlphaComponent(alpha).cgColor,
+                    sw.color.withAlphaComponent(alpha * 0.35).cgColor,
+                    sw.color.withAlphaComponent(0.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.45, 1.0]
+            ) else { continue }
+            ctx.saveGState()
+            let clip = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+            ctx.addPath(clip)
+            ctx.clip()
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: rect.minX, y: rect.midY),
+                end: CGPoint(x: rect.maxX, y: rect.midY),
+                options: []
+            )
+            ctx.restoreGState()
+        }
 
-            for pt in particles {
-                let p = min(1, pt.life / pt.maxLife)
-                let alpha = (1.0 - p) * 0.85
-                let sz = pt.size * (1.0 - p * 0.45)
+        // 2. Cursor Motion Trails
+        if smoothCursorEnabled && cursorTrailEnabled {
+            drawCursorTrail(in: ctx)
+        }
+
+        // 3. Keystroke Ripples & Particles
+        if keystrokeGlowEnabled {
+            drawKeystrokeFX(in: ctx)
+        }
+
+        // 4. Cursor Jump Sonar Ping (double concentric ring)
+        if jumpPingEnabled {
+            for jp in jumpPings {
+                let p = max(0, min(1, jp.age / jp.maxAge))
+                let eased = 1.0 - pow(1.0 - p, 3.5)
+                let radius = 4.0 + (jp.maxRadius - 4.0) * eased
+                let alpha = (1.0 - p) * (1.0 - p) * 0.68
+
                 ctx.saveGState()
-                ctx.setFillColor(accentColor.withAlphaComponent(alpha).cgColor)
-                ctx.fillEllipse(in: CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz))
+                ctx.setStrokeColor(jp.color.withAlphaComponent(alpha).cgColor)
+                ctx.setLineWidth(max(0.8, 2.0 * (1.0 - p * 0.65)))
+                ctx.strokeEllipse(in: CGRect(x: jp.center.x - radius, y: jp.center.y - radius, width: radius * 2, height: radius * 2))
+
+                if p > 0.14 {
+                    let p2 = min(1, (p - 0.14) / 0.86)
+                    let eased2 = 1.0 - pow(1.0 - p2, 3.0)
+                    let r2 = 3.0 + (jp.maxRadius * 0.68 - 3.0) * eased2
+                    let a2 = (1.0 - p2) * (1.0 - p2) * 0.44
+                    ctx.setStrokeColor(NSColor.white.withAlphaComponent(a2).cgColor)
+                    ctx.setLineWidth(max(0.6, 1.3 * (1.0 - p2 * 0.5)))
+                    ctx.strokeEllipse(in: CGRect(x: jp.center.x - r2, y: jp.center.y - r2, width: r2 * 2, height: r2 * 2))
+                }
                 ctx.restoreGState()
             }
         }
+    }
 
-        if effectsMasterEnabled && smoothCursorEnabled && cursorTrailEnabled && trailAlpha > 0.02 {
-            let trail = CGMutablePath()
-            let cur = shapedRect(from: currentRect)
-            let prev = shapedRect(from: previousRect)
-            trail.move(to: CGPoint(x: prev.midX, y: prev.minY))
-            trail.addLine(to: CGPoint(x: cur.midX, y: cur.minY))
-            trail.addLine(to: CGPoint(x: cur.midX, y: cur.maxY))
-            trail.addLine(to: CGPoint(x: prev.midX, y: prev.maxY))
-            trail.closeSubpath()
+    private func drawCursorTrail(in ctx: CGContext) {
+        let cur = shapedRect(from: currentRect)
+
+        switch trailStyle {
+        case .comet:
+            var points = trailSamples
+            if points.isEmpty && trailAlpha > 0.02 {
+                let prev = shapedRect(from: previousRect)
+                points = [TrailSample(rect: prev, age: 0.05, maxAge: 0.14)]
+            }
+            guard !points.isEmpty else { return }
+            let allRects: [(rect: CGRect, lifeFrac: CGFloat)] = points.map {
+                ($0.rect, max(0, 1.0 - $0.age / $0.maxAge))
+            } + [(cur, 1.0)]
+            guard allRects.count >= 2 else { return }
+
+            let first = allRects[0].rect
+            let last = allRects[allRects.count - 1].rect
+            let spanX = abs(last.midX - first.midX)
+            let spanY = abs(last.midY - first.midY)
+            guard hypot(spanX, spanY) > 1.5 else { return }
+
+            // Build smoothly tapered ribbon polygon (adapts cleanly for both horizontal & pure-vertical jumps!)
+            let path = CGMutablePath()
+            let count = allRects.count
+            let isMostlyVertical = spanY > spanX * 1.15
+            if isMostlyVertical {
+                for i in 0..<count {
+                    let t = CGFloat(i) / CGFloat(count - 1)
+                    let r = allRects[i].rect
+                    let baseHalfW = max(r.width * 0.5, 2.2)
+                    let halfW = max(0.75, baseHalfW * (0.18 + 0.82 * sqrt(t)))
+                    let pt = CGPoint(x: r.midX - halfW, y: r.midY)
+                    if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                for i in stride(from: count - 1, through: 0, by: -1) {
+                    let t = CGFloat(i) / CGFloat(count - 1)
+                    let r = allRects[i].rect
+                    let baseHalfW = max(r.width * 0.5, 2.2)
+                    let halfW = max(0.75, baseHalfW * (0.18 + 0.82 * sqrt(t)))
+                    path.addLine(to: CGPoint(x: r.midX + halfW, y: r.midY))
+                }
+            } else {
+                for i in 0..<count {
+                    let t = CGFloat(i) / CGFloat(count - 1)
+                    let r = allRects[i].rect
+                    let halfH = max(1.0, (r.height * 0.5) * (0.18 + 0.82 * sqrt(t)))
+                    let pt = CGPoint(x: r.midX, y: r.midY - halfH)
+                    if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                for i in stride(from: count - 1, through: 0, by: -1) {
+                    let t = CGFloat(i) / CGFloat(count - 1)
+                    let r = allRects[i].rect
+                    let halfH = max(1.0, (r.height * 0.5) * (0.18 + 0.82 * sqrt(t)))
+                    path.addLine(to: CGPoint(x: r.midX, y: r.midY + halfH))
+                }
+            }
+            path.closeSubpath()
+
+            let peakAlpha = min(0.58, max(trailAlpha, allRects.first?.lifeFrac ?? 0) * 0.56)
             ctx.saveGState()
-            ctx.addPath(trail)
-            ctx.setFillColor(accentColor.withAlphaComponent(trailAlpha * 0.42).cgColor)
-            ctx.fillPath()
+            ctx.addPath(path)
+            ctx.clip()
+            if let grad = CGGradient(
+                colorsSpace: Self.sharedColorSpace,
+                colors: [
+                    secondaryAccentColor.withAlphaComponent(0.0).cgColor,
+                    secondaryAccentColor.withAlphaComponent(peakAlpha * 0.45).cgColor,
+                    accentColor.withAlphaComponent(peakAlpha).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.52, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: first.midX, y: first.midY),
+                    end: CGPoint(x: last.midX, y: last.midY),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.restoreGState()
+
+            // Delicate bright center spine filament
+            ctx.saveGState()
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(peakAlpha * 0.42).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.setLineCap(.round)
+            ctx.move(to: CGPoint(x: first.midX, y: first.midY))
+            for i in 1..<count {
+                ctx.addLine(to: CGPoint(x: allRects[i].rect.midX, y: allRects[i].rect.midY))
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+
+        case .elastic:
+            guard trailAlpha > 0.02 else { return }
+            let topTrail = shapedRect(from: trailingTopRect)
+            let botTrail = shapedRect(from: trailingBottomRect)
+            let dist = max(
+                hypot(cur.midX - topTrail.midX, cur.minY - topTrail.minY),
+                hypot(cur.midX - botTrail.midX, cur.maxY - botTrail.maxY)
+            )
+            guard dist > 1.8 else { return }
+
+            let path = CGMutablePath()
+            let deltaX = abs(cur.midX - (topTrail.midX + botTrail.midX) * 0.5)
+            let deltaY = abs(cur.midY - (topTrail.midY + botTrail.midY) * 0.5)
+            let tailMid: CGPoint
+            if deltaY > deltaX * 1.4 && deltaX < max(4.0, cur.width) {
+                // Pure or near-vertical elastic drop stretch
+                let anchorY = (cur.midY > topTrail.midY) ? min(topTrail.minY, botTrail.minY) : max(topTrail.maxY, botTrail.maxY)
+                let curHalfW = max(cur.width * 0.5, 2.0)
+                let tailHalfW = max(0.8, curHalfW * 0.35)
+                let tailX = (topTrail.midX + botTrail.midX) * 0.5
+                path.move(to: CGPoint(x: tailX - tailHalfW, y: anchorY))
+                path.addQuadCurve(
+                    to: CGPoint(x: cur.midX - curHalfW, y: cur.midY),
+                    control: CGPoint(x: cur.midX - curHalfW * 0.65, y: (anchorY + cur.midY) * 0.5)
+                )
+                path.addLine(to: CGPoint(x: cur.midX + curHalfW, y: cur.midY))
+                path.addQuadCurve(
+                    to: CGPoint(x: tailX + tailHalfW, y: anchorY),
+                    control: CGPoint(x: cur.midX + curHalfW * 0.65, y: (anchorY + cur.midY) * 0.5)
+                )
+                path.closeSubpath()
+                tailMid = CGPoint(x: tailX, y: anchorY)
+            } else {
+                let pTopStart = CGPoint(x: topTrail.midX, y: topTrail.minY + 1)
+                let pTopEnd = CGPoint(x: cur.midX, y: cur.minY)
+                let pBotEnd = CGPoint(x: cur.midX, y: cur.maxY)
+                let pBotStart = CGPoint(x: botTrail.midX, y: botTrail.maxY - 1)
+
+                path.move(to: pTopStart)
+                path.addQuadCurve(
+                    to: pTopEnd,
+                    control: CGPoint(x: (pTopStart.x + pTopEnd.x) * 0.5, y: pTopEnd.y)
+                )
+                path.addLine(to: pBotEnd)
+                path.addQuadCurve(
+                    to: pBotStart,
+                    control: CGPoint(x: (pBotStart.x + pBotEnd.x) * 0.5, y: pBotStart.y)
+                )
+                path.closeSubpath()
+                tailMid = CGPoint(x: (pTopStart.x + pBotStart.x) * 0.5, y: (pTopStart.y + pBotStart.y) * 0.5)
+            }
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            if let grad = CGGradient(
+                colorsSpace: Self.sharedColorSpace,
+                colors: [
+                    secondaryAccentColor.withAlphaComponent(trailAlpha * 0.08).cgColor,
+                    accentColor.withAlphaComponent(trailAlpha * 0.55).cgColor
+                ] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: tailMid,
+                    end: CGPoint(x: cur.midX, y: cur.midY),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+                )
+            }
+            ctx.restoreGState()
+
+        case .ghosts:
+            for g in ghostEchoes {
+                let p = max(0, min(1, g.age / g.maxAge))
+                let alpha = (1.0 - p) * (1.0 - p) * 0.44
+                let scaleInset = p * 0.9
+                let drawR = g.rect.insetBy(dx: min(scaleInset, g.rect.width * 0.25), dy: min(scaleInset * 1.4, g.rect.height * 0.2))
+                let rad = (cursorStyle == .block || cursorStyle == .hollowBlock) ? 3.0 : min(drawR.width, drawR.height) * 0.5
+                let cgPath = CGPath(roundedRect: drawR, cornerWidth: rad, cornerHeight: rad, transform: nil)
+                ctx.saveGState()
+                ctx.addPath(cgPath)
+                if cursorStyle == .hollowBlock {
+                    ctx.setStrokeColor(g.color.withAlphaComponent(alpha * 1.15).cgColor)
+                    ctx.setLineWidth(1.25)
+                    ctx.strokePath()
+                } else {
+                    ctx.setFillColor(g.color.withAlphaComponent(alpha).cgColor)
+                    ctx.fillPath()
+                }
+                ctx.restoreGState()
+            }
+
+        case .laser:
+            for b in beams {
+                let p = max(0, min(1, b.age / b.maxAge))
+                let fade = (1.0 - p) * (1.0 - p)
+                ctx.saveGState()
+                ctx.setLineCap(.round)
+                // Soft outer bloom
+                ctx.setStrokeColor(b.color.withAlphaComponent(fade * 0.26).cgColor)
+                ctx.setLineWidth(b.thickness * (1.8 - p * 0.7))
+                ctx.move(to: b.start)
+                ctx.addLine(to: b.end)
+                ctx.strokePath()
+                // Saturated mid beam
+                ctx.setStrokeColor(b.color.withAlphaComponent(fade * 0.68).cgColor)
+                ctx.setLineWidth(max(1.2, b.thickness * 0.72 * (1.0 - p * 0.4)))
+                ctx.move(to: b.start)
+                ctx.addLine(to: b.end)
+                ctx.strokePath()
+                // Crisp white-hot core
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(fade * 0.78).cgColor)
+                ctx.setLineWidth(max(0.7, 1.4 * (1.0 - p * 0.5)))
+                ctx.move(to: b.start)
+                ctx.addLine(to: b.end)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+        }
+    }
+
+    private func drawKeystrokeFX(in ctx: CGContext) {
+        for r in ripples where r.life >= 0 {
+            let p = min(1, r.life / r.maxLife)
+            let eased = 1.0 - pow(1.0 - p, 2.8)
+            let radius = r.maxRadius * (0.22 + 0.78 * eased)
+            let fade = (1.0 - p) * (1.0 - p)
+            ctx.saveGState()
+            if r.strokedOnly {
+                let circle = CGRect(x: r.center.x - radius, y: r.center.y - radius, width: radius * 2, height: radius * 2)
+                ctx.setFillColor(r.color.withAlphaComponent(fade * 0.08).cgColor)
+                ctx.fillEllipse(in: circle)
+                ctx.setStrokeColor(r.color.withAlphaComponent(fade * 0.65).cgColor)
+                ctx.setLineWidth(max(0.6, r.lineWidth * (1.0 - p * 0.45)))
+                ctx.strokeEllipse(in: circle)
+            } else if let grad = CGGradient(
+                colorsSpace: Self.sharedColorSpace,
+                colors: [
+                    r.color.withAlphaComponent(fade * 0.38).cgColor,
+                    r.color.withAlphaComponent(fade * 0.14).cgColor,
+                    r.color.withAlphaComponent(0.0).cgColor
+                ] as CFArray,
+                locations: [0.0, 0.52, 1.0]
+            ) {
+                ctx.drawRadialGradient(
+                    grad,
+                    startCenter: r.center,
+                    startRadius: 0,
+                    endCenter: r.center,
+                    endRadius: radius,
+                    options: []
+                )
+            }
+            ctx.restoreGState()
+        }
+
+        for pt in particles {
+            let p = max(0, min(1, pt.life / pt.maxLife))
+            let alpha = (1.0 - p) * (1.0 - p * 0.35) * 0.88
+            let sz = pt.size * (1.0 - p * 0.42)
+            ctx.saveGState()
+            switch pt.glyph {
+            case .spark:
+                let rect = CGRect(x: pt.x - sz / 2, y: pt.y - sz / 2, width: sz, height: sz)
+                ctx.setFillColor(pt.color.withAlphaComponent(alpha).cgColor)
+                ctx.fillEllipse(in: rect)
+                if sz >= 1.8 {
+                    let core = sz * 0.42
+                    ctx.setFillColor(NSColor.white.withAlphaComponent(alpha * 0.65).cgColor)
+                    ctx.fillEllipse(in: CGRect(x: pt.x - core / 2, y: pt.y - core / 2, width: core, height: core))
+                }
+
+            case .prism(let rotation, _):
+                ctx.translateBy(x: pt.x, y: pt.y)
+                ctx.rotate(by: rotation)
+                let halfW = sz * 0.56
+                let halfH = sz * 0.82
+                let diamond = CGMutablePath()
+                diamond.move(to: CGPoint(x: 0, y: -halfH))
+                diamond.addLine(to: CGPoint(x: halfW, y: 0))
+                diamond.addLine(to: CGPoint(x: 0, y: halfH))
+                diamond.addLine(to: CGPoint(x: -halfW, y: 0))
+                diamond.closeSubpath()
+                ctx.addPath(diamond)
+                ctx.setFillColor(pt.color.withAlphaComponent(alpha * 0.85).cgColor)
+                ctx.fillPath()
+                ctx.addPath(diamond)
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(alpha * 0.50).cgColor)
+                ctx.setLineWidth(0.55)
+                ctx.strokePath()
+
+            case .bitZero:
+                // Vector-drawn crisp '0' glyph (zero font allocation per 120Hz frame)
+                let w = sz * 0.66
+                let h = sz
+                let oval = CGRect(x: pt.x - w * 0.5, y: pt.y - h * 0.5, width: w, height: h)
+                ctx.setStrokeColor(pt.color.withAlphaComponent(alpha * 0.82).cgColor)
+                ctx.setLineWidth(0.95)
+                ctx.addPath(CGPath(roundedRect: oval, cornerWidth: w * 0.48, cornerHeight: w * 0.48, transform: nil))
+                ctx.strokePath()
+
+            case .bitOne:
+                // Vector-drawn crisp '1' glyph
+                let halfH = sz * 0.5
+                ctx.setStrokeColor(pt.color.withAlphaComponent(alpha * 0.88).cgColor)
+                ctx.setLineWidth(1.0)
+                ctx.setLineCap(.round)
+                ctx.move(to: CGPoint(x: pt.x - sz * 0.22, y: pt.y - halfH * 0.55))
+                ctx.addLine(to: CGPoint(x: pt.x, y: pt.y - halfH))
+                ctx.addLine(to: CGPoint(x: pt.x, y: pt.y + halfH))
+                ctx.strokePath()
+            }
             ctx.restoreGState()
         }
     }
@@ -2871,11 +3883,280 @@ final class CursorEffectsOverlayView: NSView {
         case .bar:
             return CGRect(x: cell.minX, y: cell.minY + 1, width: 2.2, height: max(10, cell.height - 2))
         case .thickBar:
-            return CGRect(x: cell.minX, y: cell.minY + 1, width: 4.0, height: max(10, cell.height - 2))
-        case .block:
+            return CGRect(x: cell.minX, y: cell.minY + 1, width: 4.2, height: max(10, cell.height - 2))
+        case .block, .hollowBlock:
             return CGRect(x: cell.minX, y: cell.minY + 1, width: max(8.5, cell.width), height: max(10, cell.height - 2))
         case .underline:
             return CGRect(x: cell.minX, y: cell.maxY - 3.2, width: max(9.5, cell.width), height: 3.0)
+        }
+    }
+}
+
+// MARK: - Interactive Live Cursor & FX Playground (Used in Settings & Appearance Popover)
+
+struct CursorFXInteractivePreview: NSViewRepresentable {
+    let theme: MarsTheme
+    let settings: MarsSettingsModel
+    let triggerToken: Int
+    let triggerKind: PreviewTriggerKind
+    let compact: Bool
+
+    enum PreviewTriggerKind {
+        case typeStep
+        case longJump
+        case newlineSweep
+    }
+
+    func makeNSView(context: Context) -> PreviewCanvasView {
+        let v = PreviewCanvasView()
+        v.apply(theme: theme, settings: settings, compact: compact)
+        return v
+    }
+
+    func updateNSView(_ nsView: PreviewCanvasView, context: Context) {
+        nsView.apply(theme: theme, settings: settings, compact: compact)
+        if context.coordinator.lastToken != triggerToken {
+            context.coordinator.lastToken = triggerToken
+            nsView.triggerDemo(triggerKind)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(lastToken: triggerToken)
+    }
+
+    final class Coordinator {
+        var lastToken: Int
+        init(lastToken: Int) { self.lastToken = lastToken }
+    }
+
+    final class PreviewCanvasView: NSView {
+        private let overlay = CursorEffectsOverlayView()
+        private var currentTheme: MarsTheme = MarsTheme.builtIn[0]
+        private var currentSettings: MarsSettingsModel = MarsSettingsModel()
+        private var isCompact: Bool = false
+        private var sampleAttrString = NSAttributedString()
+        private var charWidth: CGFloat = 8
+        private var lineHeight: CGFloat = 18
+        private var caretColumn: Int = 14
+        private var caretRow: Int = 0
+        private var didInitCaret = false
+
+        private let sampleLines = [
+            "main: addi $t0, $zero, 42  # click!",
+            "      sw   $t0, 0($sp)"
+        ]
+
+        override var isFlipped: Bool { true }
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            layer?.masksToBounds = true
+            overlay.isPreviewMode = true
+            overlay.isFocused = true
+            overlay.autoresizingMask = [.width, .height]
+            overlay.frame = bounds
+            addSubview(overlay)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil {
+                overlay.suspendAllAnimations()
+            }
+        }
+
+        override func layout() {
+            super.layout()
+            overlay.frame = bounds
+            if bounds.width > 20 && bounds.height > 16 {
+                overlay.updateTargetRect(rectFor(row: caretRow, col: caretColumn), immediate: !didInitCaret, allowAutoPing: false)
+                didInitCaret = true
+            }
+        }
+
+        func apply(theme: MarsTheme, settings: MarsSettingsModel, compact: Bool) {
+            currentTheme = theme
+            currentSettings = settings
+            isCompact = compact
+
+            let fontSize: CGFloat = compact ? 11.5 : 12.5
+            let font = MarsFonts.nsMonoFont(family: settings.editorFontFamily, size: fontSize)
+            let boldFont = MarsFonts.nsMonoFont(family: settings.editorFontFamily, size: fontSize, weight: .semibold)
+            charWidth = max(6.8, font.advancement(forGlyph: font.glyph(withName: "M")).width)
+            lineHeight = ceil((font.ascender - font.descender) * 1.38)
+
+            let joined = compact ? sampleLines[0] : sampleLines.joined(separator: "\n")
+            let storage = NSTextStorage(string: joined, attributes: [
+                .font: font,
+                .foregroundColor: theme.textNSColor
+            ])
+            MipsSyntaxHighlighter.apply(
+                to: storage,
+                text: joined,
+                range: NSRange(location: 0, length: (joined as NSString).length),
+                font: font,
+                boldFont: boldFont,
+                commentColor: theme.commentNSColor,
+                directiveColor: theme.directiveNSColor,
+                opcodeColor: theme.opcodeNSColor,
+                registerColor: theme.registerNSColor,
+                labelColor: theme.labelNSColor,
+                stringColor: theme.stringNSColor,
+                numberColor: theme.numberNSColor
+            )
+            sampleAttrString = storage
+
+            if compact { caretRow = 0 }
+
+            overlay.cursorStyle = settings.cursorStyle
+            overlay.blinkMode = settings.cursorBlinkMode
+            overlay.trailStyle = settings.cursorTrailStyle
+            overlay.keystrokeFXStyle = settings.keystrokeFXStyle
+            overlay.glowIntensity = settings.cursorGlowIntensity
+            overlay.effectsMasterEnabled = settings.typingEffectsEnabled
+            overlay.smoothCursorEnabled = settings.smoothCursorEnabled
+            overlay.cursorTrailEnabled = settings.cursorTrailEnabled
+            overlay.keystrokeGlowEnabled = settings.keystrokeGlowEnabled
+            overlay.jumpPingEnabled = settings.cursorJumpPingEnabled
+            overlay.secondaryAccentColor = theme.accentNSColor
+            overlay.syntaxPalette = [
+                theme.opcodeNSColor,
+                theme.registerNSColor,
+                theme.labelNSColor,
+                theme.directiveNSColor,
+                theme.stringNSColor,
+                theme.numberNSColor
+            ]
+            updateAdaptiveColor()
+            if bounds.width > 20 && bounds.height > 16 {
+                overlay.updateTargetRect(rectFor(row: caretRow, col: caretColumn), immediate: !didInitCaret, allowAutoPing: false)
+                didInitCaret = true
+            }
+            needsDisplay = true
+        }
+
+        private func updateAdaptiveColor() {
+            guard currentSettings.syntaxAdaptiveCaretEnabled, sampleAttrString.length > 0 else {
+                overlay.accentColor = currentTheme.caretNSColor
+                return
+            }
+            let offset = utf16Offset(row: caretRow, col: caretColumn)
+            let probe = max(0, min(sampleAttrString.length - 1, offset > 0 ? offset - 1 : 0))
+            if let fg = sampleAttrString.attribute(.foregroundColor, at: probe, effectiveRange: nil) as? NSColor,
+               fg.toHexUInt32() != currentTheme.textHex {
+                overlay.accentColor = fg
+            } else {
+                overlay.accentColor = currentTheme.caretNSColor
+            }
+        }
+
+        private func utf16Offset(row: Int, col: Int) -> Int {
+            if row == 0 || isCompact { return min(col, sampleLines[0].count) }
+            return sampleLines[0].count + 1 + min(col, sampleLines[1].count)
+        }
+
+        private func rectFor(row: Int, col: Int) -> CGRect {
+            let padX: CGFloat = 12
+            let totalLines = isCompact ? 1 : 2
+            let totalH = CGFloat(totalLines) * lineHeight
+            let topY = max(4, (bounds.height - totalH) * 0.5)
+            let maxCol = (row == 0 ? sampleLines[0] : sampleLines[1]).count
+            let clampedCol = max(0, min(col, maxCol))
+            return CGRect(
+                x: padX + CGFloat(clampedCol) * charWidth,
+                y: topY + CGFloat(row) * lineHeight,
+                width: charWidth,
+                height: lineHeight
+            )
+        }
+
+        func triggerDemo(_ kind: PreviewTriggerKind) {
+            switch kind {
+            case .typeStep:
+                let lineLen = (caretRow == 0 ? sampleLines[0] : sampleLines[1]).count
+                caretColumn = (caretColumn + 3) % max(4, lineLen)
+                updateAdaptiveColor()
+                let r = rectFor(row: caretRow, col: caretColumn)
+                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
+                overlay.spawnKeystrokeFX(at: r, kind: .insert)
+            case .longJump:
+                if !isCompact {
+                    caretRow = (caretRow == 0) ? 1 : 0
+                }
+                caretColumn = caretColumn < 14 ? 25 : 6
+                updateAdaptiveColor()
+                let r = rectFor(row: caretRow, col: caretColumn)
+                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
+                overlay.spawnJumpPing(at: r)
+            case .newlineSweep:
+                caretRow = isCompact ? 0 : 1
+                caretColumn = 6
+                updateAdaptiveColor()
+                let r = rectFor(row: caretRow, col: caretColumn)
+                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
+                overlay.spawnKeystrokeFX(at: r, kind: .newline)
+            }
+            needsDisplay = true
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            let totalLines = isCompact ? 1 : 2
+            let totalH = CGFloat(totalLines) * lineHeight
+            let topY = max(4, (bounds.height - totalH) * 0.5)
+            let newRow = isCompact ? 0 : max(0, min(1, Int((pt.y - topY) / max(1, lineHeight))))
+            let maxCol = (newRow == 0 ? sampleLines[0] : sampleLines[1]).count
+            let newCol = max(0, min(maxCol, Int(((pt.x - 12) / max(1, charWidth)).rounded())))
+            let prevRect = rectFor(row: caretRow, col: caretColumn)
+            caretRow = newRow
+            caretColumn = newCol
+            updateAdaptiveColor()
+            let nextRect = rectFor(row: caretRow, col: caretColumn)
+            let dist = hypot(nextRect.midX - prevRect.midX, nextRect.midY - prevRect.midY)
+            overlay.updateTargetRect(nextRect, immediate: false, allowAutoPing: false)
+            if dist > 64 {
+                overlay.spawnJumpPing(at: nextRect)
+            } else {
+                overlay.spawnKeystrokeFX(at: nextRect, kind: .insert)
+            }
+            needsDisplay = true
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            currentTheme.canvasNSColor.setFill()
+            bounds.fill()
+
+            let totalLines = isCompact ? 1 : 2
+            let totalH = CGFloat(totalLines) * lineHeight
+            let topY = max(4, (bounds.height - totalH) * 0.5)
+
+            // Active line highlight & left accent glow bar
+            let activeBand = CGRect(x: 0, y: topY + CGFloat(caretRow) * lineHeight, width: bounds.width, height: lineHeight)
+            let glowOn = currentSettings.typingEffectsEnabled && currentSettings.activeLineGlowEnabled
+            currentTheme.accentNSColor.withAlphaComponent(glowOn ? 0.12 : 0.06).setFill()
+            activeBand.fill()
+            if glowOn {
+                currentTheme.accentNSColor.withAlphaComponent(0.82).setFill()
+                CGRect(x: 0, y: activeBand.minY + 1, width: 2.5, height: max(2, activeBand.height - 2)).fill()
+            }
+
+            // Draw syntax-colored lines
+            let lines = isCompact ? [sampleLines[0]] : sampleLines
+            var cursor = 0
+            for (idx, line) in lines.enumerated() {
+                let len = (line as NSString).length
+                if cursor + len <= sampleAttrString.length {
+                    let sub = sampleAttrString.attributedSubstring(from: NSRange(location: cursor, length: len))
+                    let size = sub.size()
+                    let y = topY + CGFloat(idx) * lineHeight + (lineHeight - size.height) * 0.5
+                    sub.draw(at: NSPoint(x: 12, y: y))
+                }
+                cursor += len + 1
+            }
         }
     }
 }
@@ -2892,6 +4173,7 @@ final class MipsNSTextView: NSTextView {
     var liveDiagnostics: [MipsLiveDiagnostic] = []
     var searchMatchRanges: [NSRange] = []
     var matchedParenRanges: [NSRange] = []
+    var symbolOccurrenceRanges: [NSRange] = []
 
     weak var completionController: MipsCompletionController?
     var onFocusLost: (() -> Void)?
@@ -2906,10 +4188,13 @@ final class MipsNSTextView: NSTextView {
     private var consecutiveHighlightCleanupAttempts: Int = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastMatchedParenDirtyRects: [NSRect] = []
+    private var lastSymbolOccurrenceDirtyRects: [NSRect] = []
     nonisolated(unsafe) private var commandObservers: [NSObjectProtocol] = []
 
     private var usesCustomCursorOverlay: Bool {
-        activeSettings.typingEffectsEnabled || activeSettings.cursorStyle != .bar
+        activeSettings.typingEffectsEnabled
+            || activeSettings.cursorStyle != .bar
+            || activeSettings.cursorBlinkMode == .solid
     }
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
@@ -3143,14 +4428,76 @@ final class MipsNSTextView: NSTextView {
 
         cursorOverlay.cursorStyle = settings.cursorStyle
         cursorOverlay.blinkMode = settings.cursorBlinkMode
+        cursorOverlay.trailStyle = settings.cursorTrailStyle
+        cursorOverlay.keystrokeFXStyle = settings.keystrokeFXStyle
+        cursorOverlay.glowIntensity = settings.cursorGlowIntensity
         cursorOverlay.effectsMasterEnabled = settings.typingEffectsEnabled
         cursorOverlay.smoothCursorEnabled = settings.smoothCursorEnabled
         cursorOverlay.cursorTrailEnabled = settings.cursorTrailEnabled
         cursorOverlay.keystrokeGlowEnabled = settings.keystrokeGlowEnabled
-        cursorOverlay.accentColor = theme.caretNSColor
+        cursorOverlay.jumpPingEnabled = settings.cursorJumpPingEnabled
+        cursorOverlay.secondaryAccentColor = theme.accentNSColor
+        cursorOverlay.syntaxPalette = [
+            theme.opcodeNSColor,
+            theme.registerNSColor,
+            theme.labelNSColor,
+            theme.directiveNSColor,
+            theme.stringNSColor,
+            theme.numberNSColor
+        ]
+        updateAdaptiveCaretColor()
         refreshCursorTarget(immediate: true)
         lastCurrentLineHighlightRect = .null
         needsDisplay = true
+    }
+
+    private func updateAdaptiveCaretColor() {
+        guard activeSettings.typingEffectsEnabled,
+              activeSettings.syntaxAdaptiveCaretEnabled,
+              let storage = textStorage,
+              storage.length > 0 else {
+            cursorOverlay.accentColor = activeTheme.caretNSColor
+            return
+        }
+        let loc = min(selectedRange().location, storage.length)
+        let probe: Int
+        if loc > 0 {
+            let prev = (storage.string as NSString).character(at: loc - 1)
+            let isSpace = (prev == 32 || prev == 9 || prev == 10 || prev == 13)
+            if !isSpace {
+                probe = loc - 1
+            } else if loc < storage.length {
+                probe = loc
+            } else {
+                cursorOverlay.accentColor = activeTheme.caretNSColor
+                return
+            }
+        } else {
+            probe = 0
+        }
+        guard probe >= 0 && probe < storage.length else {
+            cursorOverlay.accentColor = activeTheme.caretNSColor
+            return
+        }
+        if let fg = storage.attribute(.foregroundColor, at: probe, effectiveRange: nil) as? NSColor,
+           fg.toHexUInt32() != activeTheme.textHex {
+            cursorOverlay.accentColor = fg
+        } else {
+            cursorOverlay.accentColor = activeTheme.caretNSColor
+        }
+    }
+
+    func spawnJumpPing() {
+        guard usesCustomCursorOverlay else { return }
+        cursorOverlay.spawnJumpPing(at: computeCaretCellRect())
+    }
+
+    func spawnAutocompleteFX() {
+        guard usesCustomCursorOverlay else { return }
+        updateAdaptiveCaretColor()
+        let cell = computeCaretCellRect()
+        cursorOverlay.updateTargetRect(cell, immediate: false, allowAutoPing: false)
+        cursorOverlay.spawnKeystrokeFX(at: cell, kind: .autocomplete)
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -3264,9 +4611,27 @@ final class MipsNSTextView: NSTextView {
             cursorOverlay.suspendAllAnimations()
             return
         }
+        updateAdaptiveCaretColor()
         let cell = computeCaretCellRect()
         cursorOverlay.isHidden = false
         cursorOverlay.updateTargetRect(cell, immediate: immediate)
+    }
+
+    // MARK: - Same-Symbol Occurrence Highlighting (Zero-Regex, Comment/String Aware)
+
+    func updateSymbolOccurrences(suppressed: Bool = false) {
+        guard !suppressed else {
+            symbolOccurrenceRanges = []
+            return
+        }
+        let sel = selectedRange()
+        guard sel.length == 0 else {
+            symbolOccurrenceRanges = []
+            return
+        }
+        let ns = string as NSString
+        let result = MipsTokenHighlight.findSymbolOccurrences(in: ns, caretLocation: sel.location)
+        symbolOccurrenceRanges = result.ranges
     }
 
     // MARK: - Matching Parentheses Highlighting
@@ -3499,6 +4864,38 @@ final class MipsNSTextView: NSTextView {
             for r in newParenRects { setNeedsDisplay(r.insetBy(dx: -2, dy: -2)) }
             lastMatchedParenDirtyRects = newParenRects
         }
+
+        let newOccRects = computeVisibleSymbolOccurrenceRects()
+        if lastSymbolOccurrenceDirtyRects != newOccRects {
+            for r in lastSymbolOccurrenceDirtyRects { setNeedsDisplay(r.insetBy(dx: -2, dy: -2)) }
+            for r in newOccRects { setNeedsDisplay(r.insetBy(dx: -2, dy: -2)) }
+            lastSymbolOccurrenceDirtyRects = newOccRects
+        }
+    }
+
+    private func computeVisibleSymbolOccurrenceRects() -> [NSRect] {
+        guard !symbolOccurrenceRanges.isEmpty,
+              let lm = layoutManager,
+              let tc = textContainer else { return [] }
+        let nsLen = (string as NSString).length
+        let vis = visibleRect.isEmpty ? bounds : visibleRect.insetBy(dx: 0, dy: -40)
+        var rects: [NSRect] = []
+        rects.reserveCapacity(min(symbolOccurrenceRanges.count, 32))
+        for r in symbolOccurrenceRanges where NSMaxRange(r) <= nsLen {
+            let gr = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+            let box = lm.boundingRect(forGlyphRange: gr, in: tc)
+            guard box.width > 1 && box.height > 1 else { continue }
+            let drawBox = NSRect(
+                x: box.minX + textContainerInset.width - 1.5,
+                y: box.minY + textContainerInset.height + 1,
+                width: box.width + 3,
+                height: max(4, box.height - 2)
+            )
+            if drawBox.intersects(vis) {
+                rects.append(drawBox)
+            }
+        }
+        return rects
     }
 
     // MARK: - Keyboard Control (Inline Autocomplete + Power Editing Shortcuts)
@@ -3565,11 +4962,37 @@ final class MipsNSTextView: NSTextView {
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
+        let rawStr = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+        let isNewline = rawStr.hasPrefix("\n") || rawStr.hasPrefix("\r")
         super.insertText(string, replacementRange: replacementRange)
         if usesCustomCursorOverlay {
+            updateAdaptiveCaretColor()
             let cell = computeCaretCellRect()
-            cursorOverlay.updateTargetRect(cell, immediate: false)
-            cursorOverlay.spawnKeystrokeFX(at: cell)
+            cursorOverlay.updateTargetRect(cell, immediate: false, allowAutoPing: false)
+            cursorOverlay.spawnKeystrokeFX(at: cell, kind: isNewline ? .newline : .insert)
+        }
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        let hadText = selectedRange().location > 0 || selectedRange().length > 0
+        super.deleteBackward(sender)
+        if hadText && usesCustomCursorOverlay {
+            updateAdaptiveCaretColor()
+            let cell = computeCaretCellRect()
+            cursorOverlay.updateTargetRect(cell, immediate: false, allowAutoPing: false)
+            cursorOverlay.spawnKeystrokeFX(at: cell, kind: .delete)
+        }
+    }
+
+    override func deleteForward(_ sender: Any?) {
+        let len = (string as NSString).length
+        let hadText = selectedRange().location < len || selectedRange().length > 0
+        super.deleteForward(sender)
+        if hadText && usesCustomCursorOverlay {
+            updateAdaptiveCaretColor()
+            let cell = computeCaretCellRect()
+            cursorOverlay.updateTargetRect(cell, immediate: false, allowAutoPing: false)
+            cursorOverlay.spawnKeystrokeFX(at: cell, kind: .delete)
         }
     }
 
@@ -3941,8 +5364,9 @@ final class MipsNSTextView: NSTextView {
             highlightRect.fill()
 
             if activeLineGlowEnabled {
-                activeTheme.accentNSColor.withAlphaComponent(0.80).setFill()
-                NSRect(x: 0, y: highlightRect.minY + 1, width: 2.5, height: max(2, highlightRect.height - 2)).fill()
+                let barRect = NSRect(x: 0, y: highlightRect.minY + 1, width: 2.5, height: max(2, highlightRect.height - 2))
+                activeTheme.accentNSColor.withAlphaComponent(0.88).setFill()
+                NSBezierPath(roundedRect: barRect, xRadius: 1.25, yRadius: 1.25).fill()
             }
 
             for sub in drawnRects {
@@ -3995,6 +5419,31 @@ final class MipsNSTextView: NSTextView {
                     path.lineWidth = 1.1
                     path.stroke()
                 }
+            }
+        }
+
+        // 2b. Same-Symbol Occurrence Highlights (subtle rounded pills for matching $regs / labels / opcodes)
+        if !symbolOccurrenceRanges.isEmpty && searchMatchRanges.isEmpty {
+            let dirtyMinY = clippedRect.minY - 6
+            let dirtyMaxY = clippedRect.maxY + 6
+            let occColor = activeTheme.labelNSColor
+            for r in symbolOccurrenceRanges where NSMaxRange(r) <= ns.length {
+                let gr = lm.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+                let box = lm.boundingRect(forGlyphRange: gr, in: tc)
+                guard box.width > 1 && box.height > 1 else { continue }
+                let drawBox = NSRect(
+                    x: box.minX + textContainerInset.width - 1.5,
+                    y: box.minY + textContainerInset.height + 1.5,
+                    width: box.width + 3,
+                    height: max(4, box.height - 3)
+                )
+                if drawBox.maxY < dirtyMinY || drawBox.minY > dirtyMaxY { continue }
+                let path = NSBezierPath(roundedRect: drawBox, xRadius: 3.0, yRadius: 3.0)
+                occColor.withAlphaComponent(0.11).setFill()
+                path.fill()
+                occColor.withAlphaComponent(0.28).setStroke()
+                path.lineWidth = 0.75
+                path.stroke()
             }
         }
 
@@ -4073,6 +5522,7 @@ final class LineNumberRulerView: NSRulerView {
     var diagnosticMessagesByLine: [Int: String] = [:]
     var breakpointLines: Set<Int> = []
     var breakpointsEnabled: Bool = true
+    var activePCLine: Int? = nil
     var onToggleBreakpoint: ((Int) -> Void)?
 
     var activeTheme: MarsTheme = MarsTheme.all[0]
@@ -4181,16 +5631,24 @@ final class LineNumberRulerView: NSRulerView {
             if let line, let diagMsg = diagnosticMessagesByLine[line] {
                 toolTip = diagMsg
             } else if let line, breakpointLines.contains(line) {
-                toolTip = "Breakpoint on line \(line) — click to toggle"
+                toolTip = "Breakpoint on line \(line) — click to remove"
+            } else if let line, activePCLine == line {
+                toolTip = "Current PC at line \(line) — click to add breakpoint"
+            } else if let line {
+                toolTip = "Click to add breakpoint on line \(line)"
             } else {
                 toolTip = nil
             }
+            needsDisplay = true
         }
         super.mouseMoved(with: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        hoveredLine = nil
+        if hoveredLine != nil {
+            hoveredLine = nil
+            needsDisplay = true
+        }
         toolTip = nil
         super.mouseExited(with: event)
     }
@@ -4247,6 +5705,8 @@ final class LineNumberRulerView: NSRulerView {
             }
 
             let isCurrent = (num == caretLine)
+            let isHovered = (num == hoveredLine)
+            let isActivePC = (num == activePCLine)
             let isError = errorLines.contains(num)
             let isWarn = warningLines.contains(num)
             let isHint = hintLines.contains(num)
@@ -4258,8 +5718,14 @@ final class LineNumberRulerView: NSRulerView {
             } else if isWarn {
                 NSColor.systemOrange.withAlphaComponent(0.20).setFill()
                 NSRect(x: 1, y: y + 1, width: bounds.width - 3, height: lineRect.height - 2).fill()
+            } else if isActivePC {
+                activeTheme.accentNSColor.withAlphaComponent(0.18).setFill()
+                NSRect(x: 0, y: y, width: bounds.width - 1, height: lineRect.height).fill()
             } else if isCurrent {
                 activeTheme.accentNSColor.withAlphaComponent(0.10).setFill()
+                NSRect(x: 0, y: y, width: bounds.width - 1, height: lineRect.height).fill()
+            } else if isHovered {
+                NSColor.white.withAlphaComponent(0.045).setFill()
                 NSRect(x: 0, y: y, width: bounds.width - 1, height: lineRect.height).fill()
             }
 
@@ -4270,7 +5736,7 @@ final class LineNumberRulerView: NSRulerView {
                 if breakpointsEnabled {
                     NSColor.systemRed.setFill()
                     bpPath.fill()
-                    NSColor.white.withAlphaComponent(0.40).setStroke()
+                    NSColor.white.withAlphaComponent(0.45).setStroke()
                     bpPath.lineWidth = 0.75
                     bpPath.stroke()
                 } else {
@@ -4280,6 +5746,27 @@ final class LineNumberRulerView: NSRulerView {
                     bpPath.lineWidth = 1.0
                     bpPath.stroke()
                 }
+            } else if isActivePC {
+                let arrowH: CGFloat = 6.8
+                let arrowW: CGFloat = 5.4
+                let cy = y + lineRect.height * 0.5
+                let tri = NSBezierPath()
+                tri.move(to: NSPoint(x: 3.2, y: cy - arrowH * 0.5))
+                tri.line(to: NSPoint(x: 3.2 + arrowW, y: cy))
+                tri.line(to: NSPoint(x: 3.2, y: cy + arrowH * 0.5))
+                tri.close()
+                NSColor(hex: activeTheme.pcHighlightHex).setFill()
+                tri.fill()
+            } else if isHovered {
+                // Discoverable translucent ghost breakpoint preview on hover
+                let bpSize: CGFloat = 6.8
+                let bpRect = NSRect(x: 3.0, y: y + (lineRect.height - bpSize) / 2.0, width: bpSize, height: bpSize)
+                let bpPath = NSBezierPath(ovalIn: bpRect)
+                NSColor.systemRed.withAlphaComponent(0.24).setFill()
+                bpPath.fill()
+                NSColor.systemRed.withAlphaComponent(0.68).setStroke()
+                bpPath.lineWidth = 0.9
+                bpPath.stroke()
             } else if isError || isWarn || isHint {
                 let dotColor: NSColor = isError ? .systemRed : (isWarn ? .systemOrange : .systemTeal)
                 dotColor.setFill()

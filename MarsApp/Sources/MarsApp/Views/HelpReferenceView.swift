@@ -136,6 +136,8 @@ public struct HelpReferenceView: View {
                 }
             }
             .listStyle(.sidebar)
+            .scrollEdgeEffectStyle(.soft, for: .top)
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
             .navigationSplitViewColumnWidth(min: 205, ideal: 230, max: 290)
         } detail: {
             VStack(spacing: 0) {
@@ -169,7 +171,7 @@ public struct HelpReferenceView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(theme.surfaceColor)
+                .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
                 Divider()
 
                 if !isHTMLTopic && showOperandKey && selectedTopic != .directives {
@@ -201,7 +203,10 @@ public struct HelpReferenceView: View {
                     )
                 }
             }
-            .background(theme.canvasColor)
+            .background {
+                MarsAmbientAuraBackground(theme: theme, glassStyle: workspace.settings.glassStyle)
+                    .backgroundExtensionEffect()
+            }
             .background {
                 Button("") {
                     searchFieldFocused = true

@@ -473,6 +473,17 @@ struct MarsMacApp: App {
                     openSettings()
                 }
 
+                Menu("Liquid Glass Style") {
+                    ForEach(MarsGlassStyle.allCases) { gs in
+                        Button {
+                            workspace.settings.glassStyle = gs
+                            workspace.saveEditorPreferences(rerunLiveAnalysis: false)
+                        } label: {
+                            Text(workspace.settings.glassStyle == gs ? "✓ \(gs.displayName)" : gs.displayName)
+                        }
+                    }
+                }
+
                 Menu("Cursor Style") {
                     ForEach(MarsCursorStyle.allCases) { style in
                         Button {
@@ -484,7 +495,42 @@ struct MarsMacApp: App {
                     }
                 }
 
+                Menu("Cursor Trail Style") {
+                    ForEach(MarsCursorTrailStyle.allCases) { trail in
+                        Button {
+                            workspace.settings.cursorTrailStyle = trail
+                            workspace.saveEditorPreferences(rerunLiveAnalysis: false)
+                        } label: {
+                            Text(workspace.settings.cursorTrailStyle == trail ? "✓ \(trail.displayName)" : trail.displayName)
+                        }
+                    }
+                }
+
+                Menu("Keystroke Particle FX") {
+                    ForEach(MarsKeystrokeFXStyle.allCases) { fx in
+                        Button {
+                            workspace.settings.keystrokeFXStyle = fx
+                            workspace.saveEditorPreferences(rerunLiveAnalysis: false)
+                        } label: {
+                            Text(workspace.settings.keystrokeFXStyle == fx ? "✓ \(fx.displayName)" : fx.displayName)
+                        }
+                    }
+                }
+
+                Menu("Caret Glow Intensity") {
+                    ForEach(MarsCursorGlowIntensity.allCases) { glow in
+                        Button {
+                            workspace.settings.cursorGlowIntensity = glow
+                            workspace.saveEditorPreferences(rerunLiveAnalysis: false)
+                        } label: {
+                            Text(workspace.settings.cursorGlowIntensity == glow ? "✓ \(glow.displayName)" : glow.displayName)
+                        }
+                    }
+                }
+
                 Toggle("Visual Typing & Cursor Effects", isOn: editorPrefBinding(\.typingEffectsEnabled))
+                Toggle("Syntax-Reactive Caret Tint", isOn: editorPrefBinding(\.syntaxAdaptiveCaretEnabled))
+                    .disabled(!workspace.settings.typingEffectsEnabled)
 
                 Menu("Suggestions Mode") {
                     ForEach(MipsSuggestionMode.allCases) { m in

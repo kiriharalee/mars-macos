@@ -36,6 +36,20 @@ public enum MarsFormat {
         String(format: "0x%016llx", value)
     }
 
+    /// Formats a 32-bit word as space-separated 4-bit nibbles (e.g. `0000 0000 ... 0010 1010`).
+    public static func binary32Grouped(_ value: Int) -> String {
+        let u = UInt32(bitPattern: Int32(truncatingIfNeeded: value))
+        var out = ""
+        out.reserveCapacity(39)
+        for bit in stride(from: 31, through: 0, by: -1) {
+            out.append(((u >> bit) & 1) == 1 ? "1" : "0")
+            if bit > 0 && bit % 4 == 0 {
+                out.append(" ")
+            }
+        }
+        return out
+    }
+
     public static func formatAddress(_ value: Int, hex: Bool) -> String {
         if hex {
             return hex32(value)
@@ -552,6 +566,8 @@ public final class MarsDocument: Identifiable {
     public var isDirty: Bool
     public var cursorLine: Int = 1
     public var cursorColumn: Int = 1
+    public var selectionLength: Int = 0
+    public var selectedLineCount: Int = 0
     public var pendingJumpLine: Int? = nil
     public var pendingJumpToken: Int = 0
     public var lastKnownModificationDate: Date? = nil
@@ -1199,17 +1215,292 @@ public struct MarsSettingsModel: Equatable, Sendable {
     public var suggestionMode: MipsSuggestionMode = .smart
     public var autoSaveEnabled: Bool = true
 
-    // All-Dark Theme & Visual Typing FX (stored in UserDefaults)
+    // All-Dark Theme, Liquid Glass Depth & Visual Typing FX (stored in UserDefaults)
     public var themeId: String = "martian_obsidian"
+    public var glassStyle: MarsGlassStyle = .balanced
     public var cursorStyle: MarsCursorStyle = .bar
     public var cursorBlinkMode: MarsCursorBlinkMode = .smoothPulse
+    public var cursorTrailStyle: MarsCursorTrailStyle = .comet
+    public var keystrokeFXStyle: MarsKeystrokeFXStyle = .ember
+    public var cursorGlowIntensity: MarsCursorGlowIntensity = .balanced
     public var typingEffectsEnabled: Bool = true
     public var smoothCursorEnabled: Bool = true
     public var cursorTrailEnabled: Bool = true
     public var keystrokeGlowEnabled: Bool = true
     public var activeLineGlowEnabled: Bool = true
+    public var cursorJumpPingEnabled: Bool = true
+    public var syntaxAdaptiveCaretEnabled: Bool = false
 
     public init() {}
+}
+
+// MARK: - Fast Zero-Regex Disassembly Tokenizer & Same-Symbol Occurrence Matcher
+
+public enum MipsDisassemblyTokenKind: Equatable, Sendable {
+    case opcode
+    case register
+    case number
+    case punctuation
+    case plain
+}
+
+public struct MipsDisassemblyToken: Equatable, Sendable {
+    public let text: String
+    public let kind: MipsDisassemblyTokenKind
+
+    public init(text: String, kind: MipsDisassemblyTokenKind) {
+        self.text = text
+        self.kind = kind
+    }
+}
+
+public enum MipsTokenHighlight {
+    /// Single-pass fast tokenizer for MARS basic disassembly lines (e.g. `addi $8,$0,0x0000002a`).
+    public static func tokenizeBasicInstruction(_ line: String) -> [MipsDisassemblyToken] {
+        guard !line.isEmpty else { return [] }
+        let chars = Array(line)
+        let n = chars.count
+        var i = 0
+        var seenOpcode = false
+        var tokens: [MipsDisassemblyToken] = []
+        tokens.reserveCapacity(10)
+
+        func isIdentChar(_ c: Character) -> Bool {
+            c.isLetter || c.isNumber || c == "_" || c == "."
+        }
+
+        while i < n {
+            let c = chars[i]
+
+            // Whitespace run
+            if c.isWhitespace {
+                let start = i
+                while i < n && chars[i].isWhitespace { i += 1 }
+                tokens.append(MipsDisassemblyToken(text: String(chars[start..<i]), kind: .plain))
+                continue
+            }
+
+            // Punctuation
+            if c == "," || c == "(" || c == ")" || c == ":" {
+                tokens.append(MipsDisassemblyToken(text: String(c), kind: .punctuation))
+                i += 1
+                continue
+            }
+
+            // Register ($t0, $8, $f12, $zero, etc.)
+            if c == "$" {
+                let start = i
+                i += 1
+                while i < n && (chars[i].isLetter || chars[i].isNumber) { i += 1 }
+                let slice = String(chars[start..<i])
+                tokens.append(MipsDisassemblyToken(text: slice, kind: slice.count > 1 ? .register : .plain))
+                continue
+            }
+
+            // Numeric literal (0x..., -0x..., decimal, -decimal)
+            if c.isNumber || (c == "-" && i + 1 < n && chars[i + 1].isNumber) {
+                let start = i
+                if c == "-" { i += 1 }
+                if i + 1 < n && chars[i] == "0" && (chars[i + 1] == "x" || chars[i + 1] == "X") {
+                    i += 2
+                    while i < n && chars[i].isHexDigit { i += 1 }
+                } else {
+                    while i < n && (chars[i].isNumber || chars[i] == "." || chars[i] == "e" || chars[i] == "E") {
+                        if (chars[i] == "e" || chars[i] == "E") && i + 1 < n && (chars[i + 1] == "+" || chars[i + 1] == "-") {
+                            i += 2
+                        } else {
+                            i += 1
+                        }
+                    }
+                }
+                tokens.append(MipsDisassemblyToken(text: String(chars[start..<i]), kind: .number))
+                continue
+            }
+
+            // Word / Opcode
+            if isIdentChar(c) {
+                let start = i
+                while i < n && isIdentChar(chars[i]) { i += 1 }
+                let word = String(chars[start..<i])
+                if !seenOpcode {
+                    seenOpcode = true
+                    tokens.append(MipsDisassemblyToken(text: word, kind: .opcode))
+                } else {
+                    tokens.append(MipsDisassemblyToken(text: word, kind: .plain))
+                }
+                continue
+            }
+
+            // Fallback single char
+            tokens.append(MipsDisassemblyToken(text: String(c), kind: .plain))
+            i += 1
+        }
+        return tokens
+    }
+
+    @inline(__always)
+    private static func isSymbolUTF16(_ u: unichar) -> Bool {
+        // A-Z, a-z, 0-9, '_', '$', '.'
+        (u >= 65 && u <= 90)
+            || (u >= 97 && u <= 122)
+            || (u >= 48 && u <= 57)
+            || u == 95 || u == 36 || u == 46
+    }
+
+    @inline(__always)
+    private static func isPureNumber(_ token: String) -> Bool {
+        guard !token.isEmpty else { return false }
+        var chars = token[...]
+        if chars.first == "-" { chars = chars.dropFirst() }
+        if chars.hasPrefix("0x") || chars.hasPrefix("0X") {
+            let digits = chars.dropFirst(2)
+            return !digits.isEmpty && digits.allSatisfy(\.isHexDigit)
+        }
+        return !chars.isEmpty && chars.allSatisfy(\.isNumber)
+    }
+
+    /// Finds matching whole-word occurrences of the MIPS symbol (`$reg`, label, opcode, `.directive`)
+    /// at `caretLocation`, skipping comments (`#...`) and quoted string/char literals.
+    /// Returns an empty list if there are fewer than 2 occurrences or the caret is inside a comment/string/number.
+    public static func findSymbolOccurrences(
+        in ns: NSString,
+        caretLocation: Int,
+        maxMatches: Int = 200
+    ) -> (token: String, ranges: [NSRange]) {
+        let len = ns.length
+        guard len > 1, len <= 250_000 else { return ("", []) }
+        let loc = max(0, min(caretLocation, len))
+
+        // Determine if caret touches a symbol char (prefer left if right isn't symbol)
+        var anchor = loc
+        if anchor < len && isSymbolUTF16(ns.character(at: anchor)) {
+            // ok
+        } else if anchor > 0 && isSymbolUTF16(ns.character(at: anchor - 1)) {
+            anchor -= 1
+        } else {
+            return ("", [])
+        }
+
+        // Check line context so we don't highlight occurrences when caret is in a comment or string
+        let lineRange = ns.lineRange(for: NSRange(location: anchor, length: 0))
+        var inDouble = false
+        var inSingle = false
+        var escaped = false
+        var p = lineRange.location
+        while p <= anchor && p < len {
+            let ch = ns.character(at: p)
+            if escaped {
+                escaped = false
+            } else if ch == 92 && (inDouble || inSingle) { // '\'
+                escaped = true
+            } else if ch == 34 && !inSingle { // '"'
+                inDouble.toggle()
+            } else if ch == 39 && !inDouble { // '\''
+                inSingle.toggle()
+            } else if ch == 35 && !inDouble && !inSingle { // '#'
+                return ("", [])
+            }
+            p += 1
+        }
+        if inDouble || inSingle { return ("", []) }
+
+        var start = anchor
+        while start > 0 && isSymbolUTF16(ns.character(at: start - 1)) {
+            start -= 1
+        }
+        var end = anchor + 1
+        while end < len && isSymbolUTF16(ns.character(at: end)) {
+            end += 1
+        }
+        let tokenLen = end - start
+        guard tokenLen >= 2, tokenLen <= 64 else { return ("", []) }
+
+        let token = ns.substring(with: NSRange(location: start, length: tokenLen))
+        if isPureNumber(token) { return ("", []) }
+
+        // Scan document once skipping comments and strings
+        let targetUnits = Array(token.utf16)
+        let firstUnit = targetUnits[0]
+        var ranges: [NSRange] = []
+        ranges.reserveCapacity(12)
+
+        var idx = 0
+        var scanDouble = false
+        var scanSingle = false
+        var scanEscaped = false
+        var inComment = false
+
+        while idx < len {
+            let ch = ns.character(at: idx)
+            if ch == 10 || ch == 13 {
+                scanDouble = false
+                scanSingle = false
+                scanEscaped = false
+                inComment = false
+                idx += 1
+                continue
+            }
+            if inComment {
+                idx += 1
+                continue
+            }
+            if scanEscaped {
+                scanEscaped = false
+                idx += 1
+                continue
+            }
+            if ch == 92 && (scanDouble || scanSingle) {
+                scanEscaped = true
+                idx += 1
+                continue
+            }
+            if ch == 34 && !scanSingle {
+                scanDouble.toggle()
+                idx += 1
+                continue
+            }
+            if ch == 39 && !scanDouble {
+                scanSingle.toggle()
+                idx += 1
+                continue
+            }
+            if scanDouble || scanSingle {
+                idx += 1
+                continue
+            }
+            if ch == 35 {
+                inComment = true
+                idx += 1
+                continue
+            }
+
+            if ch == firstUnit && idx + tokenLen <= len {
+                let prevIsSym = idx > 0 && isSymbolUTF16(ns.character(at: idx - 1))
+                let nextIsSym = (idx + tokenLen) < len && isSymbolUTF16(ns.character(at: idx + tokenLen))
+                if !prevIsSym && !nextIsSym {
+                    var matched = true
+                    var k = 1
+                    while k < tokenLen {
+                        if ns.character(at: idx + k) != targetUnits[k] {
+                            matched = false
+                            break
+                        }
+                        k += 1
+                    }
+                    if matched {
+                        ranges.append(NSRange(location: idx, length: tokenLen))
+                        if ranges.count >= maxMatches { break }
+                        idx += tokenLen
+                        continue
+                    }
+                }
+            }
+            idx += 1
+        }
+
+        guard ranges.count >= 2 else { return ("", []) }
+        return (token, ranges)
+    }
 }
 
 // MARK: - Interactive Input & Syscall Dialog Requests
