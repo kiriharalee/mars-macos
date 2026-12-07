@@ -1180,6 +1180,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             let clamped = NSRange(location: min(savedRange.location, (document.content as NSString).length), length: 0)
             textView.setSelectedRange(clamped)
             textView.updateMatchedParens()
+            textView.invalidateSelectionVisuals()
             textView.refreshCursorTarget(immediate: true)
             coord.recomputeSearchMatches(notifyAsync: true)
             rulerView.updateRuleThicknessIfNeeded()
@@ -1365,6 +1366,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
             ruler.updateRuleThicknessIfNeeded()
             tv.updateMatchedParens()
+            tv.invalidateSelectionVisuals()
             tv.refreshCursorTarget(immediate: true)
             lastSearchQueryKey = ""
             syncSearchHighlightsIfNeeded(notifyAsync: true)
@@ -1373,6 +1375,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
         @objc func boundsDidChange(_ notification: Notification) {
             rulerView?.needsDisplay = true
+            currentSession?.textView.invalidateStaleLineHighlightsIfVisible()
             if parent.completionController.isVisible {
                 updateCompletionAnchorRect()
             }
@@ -1420,6 +1423,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
 
             updateCursorLocation(asyncIfNeeded: false)
             tv.updateMatchedParens()
+            tv.invalidateSelectionVisuals()
             tv.refreshCursorTarget(immediate: false)
             rulerView?.updateRuleThicknessIfNeeded()
             rulerView?.needsDisplay = true
@@ -2617,6 +2621,9 @@ final class MipsNSTextView: NSTextView {
     private var cachedLineOffsets: [Int] = [0]
     private var lineOffsetsCacheValid: Bool = false
     private var lastCurrentLineHighlightRect: NSRect = .null
+    private var drawnLineHighlightRects: [NSRect] = []
+    private var hasPendingStaleHighlightCleanup: Bool = false
+    private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastMatchedParenDirtyRects: [NSRect] = []
     nonisolated(unsafe) private var commandObservers: [NSObjectProtocol] = []
 
@@ -2699,6 +2706,20 @@ final class MipsNSTextView: NSTextView {
     override func layout() {
         super.layout()
         cursorOverlay.frame = bounds
+        if abs(bounds.width - lastLayoutBoundsWidth) > 0.5 {
+            lastLayoutBoundsWidth = bounds.width
+            invalidateSelectionVisuals()
+        }
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
+        invalidateSelectionVisuals()
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        invalidateSelectionVisuals()
     }
 
     // MARK: - Cached O(log N) Line Offset Index
@@ -2795,6 +2816,7 @@ final class MipsNSTextView: NSTextView {
         cursorOverlay.keystrokeGlowEnabled = settings.keystrokeGlowEnabled
         cursorOverlay.accentColor = theme.caretNSColor
         refreshCursorTarget(immediate: true)
+        lastCurrentLineHighlightRect = .null
         needsDisplay = true
     }
 
@@ -2991,30 +3013,135 @@ final class MipsNSTextView: NSTextView {
 
     // MARK: - Targeted Dirty-Rect Selection Invalidation (Avoids Full-View Redraws)
 
-    private func computeCurrentLineHighlightRect() -> NSRect {
+    private func computeCurrentLineHighlightRect(ensureLayout: Bool = true) -> NSRect {
         guard highlightCurrentLine, let lm = layoutManager, let tc = textContainer else { return .null }
         let ns = string as NSString
         let caret = min(selectedRange().location, ns.length)
-        var lineRect: NSRect
+        let lineRect: NSRect
         if ns.length == 0 {
+            if ensureLayout {
+                lm.ensureLayout(for: tc)
+            }
             lineRect = lm.extraLineFragmentRect
         } else if caret >= ns.length && (ns.character(at: ns.length - 1) == 10 || ns.character(at: ns.length - 1) == 13) {
+            if ensureLayout {
+                lm.ensureLayout(forCharacterRange: NSRange(location: ns.length - 1, length: 1))
+            }
             lineRect = lm.extraLineFragmentRect
         } else {
-            let lineRange = ns.lineRange(for: NSRange(location: min(caret, ns.length - 1), length: 0))
+            let charIdx = min(caret, ns.length - 1)
+            let lineRange = ns.lineRange(for: NSRange(location: charIdx, length: 0))
+            if ensureLayout {
+                lm.ensureLayout(forCharacterRange: lineRange)
+            }
             let glyphRange = lm.glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
-            lineRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc)
-            if lineRect.height == 0 {
+            if glyphRange.location < lm.numberOfGlyphs {
+                lineRect = lm.lineFragmentRect(
+                    forGlyphAt: glyphRange.location,
+                    effectiveRange: nil,
+                    withoutAdditionalLayout: !ensureLayout
+                )
+            } else {
                 lineRect = lm.extraLineFragmentRect
             }
         }
         guard lineRect.height > 0 else { return .null }
         return NSRect(
             x: 0,
-            y: lineRect.origin.y + textContainerInset.height,
+            y: lineRect.origin.y + textContainerOrigin.y,
             width: bounds.width,
             height: lineRect.height
         )
+    }
+
+    private func invalidateFullWidthBand(_ rect: NSRect) {
+        guard !rect.isNull && rect.height > 0 else { return }
+        let minY = max(0, floor(rect.minY) - 2)
+        let maxY = min(bounds.maxY, ceil(rect.maxY) + 2)
+        let width = max(rect.maxX, bounds.width)
+        guard maxY > minY && width > 0 else { return }
+        setNeedsDisplay(NSRect(x: 0, y: minY, width: width, height: maxY - minY))
+    }
+
+    private func pruneAndSubtractClearedRects(_ clearedRects: [NSRect]) {
+        guard !drawnLineHighlightRects.isEmpty else { return }
+        let retainBounds = preparedContentRect.isEmpty ? bounds : bounds.intersection(preparedContentRect)
+        guard !retainBounds.isEmpty else {
+            drawnLineHighlightRects.removeAll(keepingCapacity: true)
+            return
+        }
+
+        let eps: CGFloat = 0.01
+        var remaining: [NSRect] = []
+        remaining.reserveCapacity(drawnLineHighlightRects.count)
+        for raw in drawnLineHighlightRects {
+            let clipped = raw.intersection(retainBounds)
+            if !clipped.isEmpty {
+                remaining.append(clipped)
+            }
+        }
+
+        for cleared in clearedRects where !cleared.isEmpty {
+            var next: [NSRect] = []
+            next.reserveCapacity(remaining.count)
+            for r in remaining {
+                let overlap = r.intersection(cleared)
+                guard !overlap.isEmpty else {
+                    next.append(r)
+                    continue
+                }
+                if overlap.minY > r.minY + eps {
+                    next.append(NSRect(x: r.minX, y: r.minY, width: r.width, height: overlap.minY - r.minY))
+                }
+                if overlap.maxY < r.maxY - eps {
+                    next.append(NSRect(x: r.minX, y: overlap.maxY, width: r.width, height: r.maxY - overlap.maxY))
+                }
+                if overlap.minX > r.minX + eps {
+                    next.append(NSRect(x: r.minX, y: overlap.minY, width: overlap.minX - r.minX, height: overlap.height))
+                }
+                if overlap.maxX < r.maxX - eps {
+                    next.append(NSRect(x: overlap.maxX, y: overlap.minY, width: r.maxX - overlap.maxX, height: overlap.height))
+                }
+            }
+            remaining = next
+            if remaining.isEmpty { break }
+        }
+
+        drawnLineHighlightRects = remaining
+    }
+
+    private func recordDrawnLineHighlight(_ painted: NSRect) {
+        guard !painted.isEmpty else { return }
+        let eps: CGFloat = 0.01
+        var merged = painted
+        var idx = drawnLineHighlightRects.count - 1
+        while idx >= 0 {
+            let existing = drawnLineHighlightRects[idx]
+            if abs(existing.minY - merged.minY) <= eps && abs(existing.height - merged.height) <= eps,
+               merged.minX <= existing.maxX + eps && merged.maxX >= existing.minX - eps {
+                merged = merged.union(existing)
+                drawnLineHighlightRects.remove(at: idx)
+            }
+            idx -= 1
+        }
+        drawnLineHighlightRects.append(merged)
+    }
+
+    func invalidateStaleLineHighlightsIfVisible() {
+        guard !drawnLineHighlightRects.isEmpty, !visibleRect.isEmpty else { return }
+        let currentRect = computeCurrentLineHighlightRect(ensureLayout: false)
+        let activeBounds = currentRect.isNull ? .null : currentRect.insetBy(dx: -0.01, dy: -0.01)
+        for stale in drawnLineHighlightRects where stale.intersects(visibleRect) {
+            if activeBounds.isNull || !activeBounds.contains(stale) {
+                invalidateFullWidthBand(stale)
+            }
+        }
+    }
+
+    private func flushStaleLineHighlights() {
+        hasPendingStaleHighlightCleanup = false
+        guard window != nil else { return }
+        invalidateSelectionVisuals()
     }
 
     private func computeMatchedParenRects() -> [NSRect] {
@@ -3039,13 +3166,13 @@ final class MipsNSTextView: NSTextView {
     func invalidateSelectionVisuals() {
         let newLineRect = computeCurrentLineHighlightRect()
         if lastCurrentLineHighlightRect != newLineRect {
-            if !lastCurrentLineHighlightRect.isNull {
-                setNeedsDisplay(lastCurrentLineHighlightRect.insetBy(dx: 0, dy: -2))
-            }
-            if !newLineRect.isNull {
-                setNeedsDisplay(newLineRect.insetBy(dx: 0, dy: -2))
-            }
+            invalidateFullWidthBand(lastCurrentLineHighlightRect)
+            invalidateFullWidthBand(newLineRect)
             lastCurrentLineHighlightRect = newLineRect
+        }
+        let activeBounds = newLineRect.isNull ? .null : newLineRect.insetBy(dx: -0.01, dy: -0.01)
+        for stale in drawnLineHighlightRects where activeBounds.isNull || !activeBounds.contains(stale) {
+            invalidateFullWidthBand(stale)
         }
 
         let newParenRects = computeMatchedParenRects()
@@ -3470,18 +3597,54 @@ final class MipsNSTextView: NSTextView {
         guard !clippedRect.isEmpty, let lm = layoutManager, let tc = textContainer else { return }
         let ns = string as NSString
 
-        // 1. Current Line Highlight & Left Accent Glow Bar
-        if highlightCurrentLine {
-            let highlightRect = computeCurrentLineHighlightRect()
-            if !highlightRect.isNull && highlightRect.intersects(clippedRect) {
-                lastCurrentLineHighlightRect = highlightRect
-                let alpha: CGFloat = activeLineGlowEnabled ? 0.12 : 0.06
-                activeTheme.accentNSColor.withAlphaComponent(alpha).setFill()
-                highlightRect.fill()
+        var drawnRects: [NSRect] = []
+        var rectsPtr: UnsafePointer<NSRect>?
+        var rectsCount = 0
+        getRectsBeingDrawn(&rectsPtr, count: &rectsCount)
+        if let ptr = rectsPtr, rectsCount > 0 {
+            drawnRects.reserveCapacity(rectsCount)
+            for i in 0..<rectsCount {
+                let sub = ptr[i].intersection(clippedRect)
+                if !sub.isEmpty {
+                    drawnRects.append(sub)
+                }
+            }
+        }
+        if drawnRects.isEmpty {
+            drawnRects = [clippedRect]
+        }
 
-                if activeLineGlowEnabled {
-                    activeTheme.accentNSColor.withAlphaComponent(0.80).setFill()
-                    NSRect(x: 0, y: highlightRect.minY + 1, width: 2.5, height: max(2, highlightRect.height - 2)).fill()
+        // 1. Current Line Highlight & Left Accent Glow Bar
+        pruneAndSubtractClearedRects(drawnRects)
+        let highlightRect = highlightCurrentLine ? computeCurrentLineHighlightRect(ensureLayout: false) : .null
+        if !highlightRect.isNull && highlightRect.intersects(clippedRect) {
+            let alpha: CGFloat = activeLineGlowEnabled ? 0.12 : 0.06
+            activeTheme.accentNSColor.withAlphaComponent(alpha).setFill()
+            highlightRect.fill()
+
+            if activeLineGlowEnabled {
+                activeTheme.accentNSColor.withAlphaComponent(0.80).setFill()
+                NSRect(x: 0, y: highlightRect.minY + 1, width: 2.5, height: max(2, highlightRect.height - 2)).fill()
+            }
+
+            for sub in drawnRects {
+                let painted = highlightRect.intersection(sub)
+                if !painted.isEmpty {
+                    recordDrawnLineHighlight(painted)
+                }
+            }
+        }
+
+        if !hasPendingStaleHighlightCleanup, window != nil, !visibleRect.isEmpty {
+            let activeBounds = highlightRect.isNull ? .null : highlightRect.insetBy(dx: -0.01, dy: -0.01)
+            let hasVisibleStale = drawnLineHighlightRects.contains { r in
+                guard r.intersects(visibleRect) else { return false }
+                return activeBounds.isNull || !activeBounds.contains(r)
+            }
+            if hasVisibleStale {
+                hasPendingStaleHighlightCleanup = true
+                DispatchQueue.main.async { [weak self] in
+                    self?.flushStaleLineHighlights()
                 }
             }
         }
@@ -3518,7 +3681,6 @@ final class MipsNSTextView: NSTextView {
         // 3. Matching Parentheses Highlight
         if !matchedParenRanges.isEmpty {
             let parenRects = computeMatchedParenRects()
-            lastMatchedParenDirtyRects = parenRects
             for r in parenRects where r.intersects(clippedRect) {
                 let drawRect = NSRect(x: r.minX, y: r.minY + 1, width: r.width, height: max(4, r.height - 2))
                 let path = NSBezierPath(roundedRect: drawRect, xRadius: 2.5, yRadius: 2.5)

@@ -262,4 +262,125 @@ struct MarsModelsAndThemeTests {
         #expect(tel.mmioTxCtrl == 0)
         #expect(tel.mmioDisplayText == "OK")
     }
+
+    // MARK: - Auto-Save External Modification Detection & Fresh Modification Dates
+
+    @Test("MarsDocument.fileModificationDate bypasses cached URL resource values after atomic write")
+    func fileModificationDateClearsCache() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarsDocCacheTest_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("sample.asm")
+        try "li $v0, 10\n".write(to: url, atomically: true, encoding: .utf8)
+
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: t0], ofItemAtPath: url.path)
+
+        // Populate URL's internal resource value cache explicitly on this exact URL value
+        let cached = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        #expect(cached == t0)
+
+        // Overwrite atomically (replaces inode) and bump mtime forward
+        try "li $v0, 10\nsyscall\n".write(to: url, atomically: true, encoding: .utf8)
+        let t1 = Date(timeIntervalSince1970: 1_700_000_010)
+        try FileManager.default.setAttributes([.modificationDate: t1], ofItemAtPath: url.path)
+
+        // Querying via MarsDocument.fileModificationDate on the same URL must reflect t1, not cached t0
+        let fresh = MarsDocument.fileModificationDate(url)
+        #expect(fresh != nil)
+        if let fresh {
+            #expect(abs(fresh.timeIntervalSince(t1)) < 0.001)
+        }
+    }
+
+    @MainActor
+    @Test("MarsDocument.evaluateExternalChange ignores timestamp-only touches and detects real content diffs")
+    func externalChangeContentDiffTests() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarsDocDiffTest_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let url = dir.appendingPathComponent("prog.asm")
+        let initial = "main:\n    li $v0, 10\n    syscall\n"
+        try initial.write(to: url, atomically: true, encoding: .utf8)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_100)
+        try FileManager.default.setAttributes([.modificationDate: t0], ofItemAtPath: url.path)
+
+        let doc = MarsDocument(
+            title: "prog.asm",
+            fileURL: url,
+            content: initial,
+            isDirty: false,
+            lastKnownModificationDate: t0,
+            lastKnownDiskContent: initial
+        )
+        #expect(doc.evaluateExternalChange() == .unchanged)
+
+        // 1. Clean document touched (mtime bumped, identical content) -> no reload/conflict
+        let t1 = t0.addingTimeInterval(2)
+        try FileManager.default.setAttributes([.modificationDate: t1], ofItemAtPath: url.path)
+        if case .touchedWithoutContentChange(let d) = doc.evaluateExternalChange() {
+            #expect(abs(d.timeIntervalSince(t1)) < 0.001)
+            doc.lastKnownModificationDate = d
+        } else {
+            Issue.record("Expected touchedWithoutContentChange for clean touched file")
+        }
+
+        // 2. Dirty document touched (disk still matches lastKnownDiskContent) -> no false conflict
+        let localEdit = "main:\n    li $v0, 5\n    syscall\n"
+        doc.content = localEdit
+        doc.isDirty = true
+        let t2 = t1.addingTimeInterval(2)
+        try FileManager.default.setAttributes([.modificationDate: t2], ofItemAtPath: url.path)
+        if case .touchedWithoutContentChange(let d) = doc.evaluateExternalChange() {
+            #expect(abs(d.timeIntervalSince(t2)) < 0.001)
+            doc.lastKnownModificationDate = d
+        } else {
+            Issue.record("Expected touchedWithoutContentChange for dirty file when disk matches lastKnownDiskContent")
+        }
+
+        // 3. Real external edit -> modified
+        let externalEdit = "main:\n    li $v0, 1\n    syscall\n"
+        try externalEdit.write(to: url, atomically: true, encoding: .utf8)
+        let t3 = t2.addingTimeInterval(2)
+        try FileManager.default.setAttributes([.modificationDate: t3], ofItemAtPath: url.path)
+        if case .modified(let d, let diskText) = doc.evaluateExternalChange() {
+            #expect(abs(d.timeIntervalSince(t3)) < 0.001)
+            #expect(diskText == externalEdit)
+            doc.externalModificationDetected = true
+        } else {
+            Issue.record("Expected modified for genuine external disk edit")
+        }
+
+        // 4. Acknowledge ("Keep Mine") records current disk baseline so subsequent touch does not re-trigger
+        doc.acknowledgeExternalDiskState()
+        #expect(doc.externalModificationDetected == false)
+        #expect(doc.lastKnownDiskContent == externalEdit)
+        let t4 = t3.addingTimeInterval(2)
+        try FileManager.default.setAttributes([.modificationDate: t4], ofItemAtPath: url.path)
+        if case .touchedWithoutContentChange(let d) = doc.evaluateExternalChange() {
+            doc.lastKnownModificationDate = d
+        } else {
+            Issue.record("Expected touchedWithoutContentChange after Keep Mine when disk only bumped mtime")
+        }
+
+        // 5. External write matching local dirty buffer -> matchesLocalContent
+        try localEdit.write(to: url, atomically: true, encoding: .utf8)
+        let t5 = t4.addingTimeInterval(2)
+        try FileManager.default.setAttributes([.modificationDate: t5], ofItemAtPath: url.path)
+        if case .matchesLocalContent(let d, let diskText) = doc.evaluateExternalChange() {
+            #expect(abs(d.timeIntervalSince(t5)) < 0.001)
+            #expect(diskText == localEdit)
+        } else {
+            Issue.record("Expected matchesLocalContent when external file matches dirty buffer")
+        }
+
+        // 6. Exact UTF-8 code-unit comparison distinguishes CRLF vs LF and NFD vs NFC
+        #expect(!MarsDocument.contentsMatch("a\r\nb", "a\nb"))
+        #expect(!MarsDocument.contentsMatch("e\u{0301}", "\u{00E9}"))
+        #expect(MarsDocument.contentsMatch("café\n", "café\n"))
+    }
 }

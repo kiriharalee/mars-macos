@@ -321,19 +321,11 @@ public final class MarsWorkspace {
     }
 
     private static func fileModificationDate(_ url: URL) -> Date? {
-        if let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey]),
-           let date = vals.contentModificationDate {
-            return date
-        }
-        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        MarsDocument.fileModificationDate(url)
     }
 
     private static func readFileString(from url: URL) throws -> String {
-        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
-            return utf8
-        }
-        var usedEncoding: String.Encoding = .utf8
-        return try String(contentsOf: url, usedEncoding: &usedEncoding)
+        try MarsDocument.readFileString(from: url)
     }
 
     // MARK: - Initialization
@@ -975,9 +967,18 @@ public final class MarsWorkspace {
             if target.externalModificationDetected {
                 return
             }
-            if let diskDate = Self.fileModificationDate(url),
-               let known = target.lastKnownModificationDate,
-               diskDate.timeIntervalSince(known) > 0.001 {
+            switch target.evaluateExternalChange() {
+            case .unchanged, .initialized:
+                break
+            case .touchedWithoutContentChange(let diskDate):
+                target.lastKnownModificationDate = diskDate
+            case .matchesLocalContent(let diskDate, let diskContent):
+                target.isDirty = false
+                target.externalModificationDetected = false
+                target.lastKnownModificationDate = diskDate
+                target.lastKnownDiskContent = diskContent
+                return
+            case .modified:
                 target.externalModificationDetected = true
                 self.setTransientAutoSaveStatus("External change detected", clearAfterSeconds: 4)
                 return
@@ -988,6 +989,7 @@ public final class MarsWorkspace {
                 target.isDirty = false
                 target.externalModificationDetected = false
                 target.lastKnownModificationDate = Self.fileModificationDate(url)
+                target.lastKnownDiskContent = target.content
                 self.setTransientAutoSaveStatus("Auto-saved", clearAfterSeconds: 2)
             } catch {
                 self.setTransientAutoSaveStatus("Auto-save failed", clearAfterSeconds: 4)
@@ -1001,12 +1003,30 @@ public final class MarsWorkspace {
     public func checkExternalFileChanges() {
         for doc in documents {
             guard let url = doc.fileURL else { continue }
-            guard let diskDate = Self.fileModificationDate(url) else { continue }
-            guard let known = doc.lastKnownModificationDate else {
+            switch doc.evaluateExternalChange() {
+            case .unchanged:
+                break
+            case .initialized(let diskDate):
                 doc.lastKnownModificationDate = diskDate
-                continue
-            }
-            if diskDate.timeIntervalSince(known) > 0.001 {
+                if doc.lastKnownDiskContent == nil {
+                    doc.lastKnownDiskContent = try? Self.readFileString(from: url)
+                }
+            case .touchedWithoutContentChange(let diskDate):
+                doc.lastKnownModificationDate = diskDate
+                if doc.lastKnownDiskContent == nil, !doc.isDirty {
+                    doc.lastKnownDiskContent = doc.content
+                }
+                if doc.externalModificationDetected {
+                    doc.externalModificationDetected = false
+                    scheduleAutoSaveIfNeeded(for: doc)
+                }
+            case .matchesLocalContent(let diskDate, let diskContent):
+                doc.isDirty = false
+                doc.externalModificationDetected = false
+                doc.lastKnownModificationDate = diskDate
+                doc.lastKnownDiskContent = diskContent
+                cancelAutoSave(for: doc.id)
+            case .modified:
                 if !doc.isDirty {
                     reloadDocumentFromDisk(doc)
                 } else {
@@ -1021,11 +1041,13 @@ public final class MarsWorkspace {
         guard let url = doc.fileURL else { return }
         cancelAutoSave(for: doc.id)
         do {
+            let modDate = Self.fileModificationDate(url)
             let text = try Self.readFileString(from: url)
             doc.content = text
             doc.isDirty = false
             doc.externalModificationDetected = false
-            doc.lastKnownModificationDate = Self.fileModificationDate(url)
+            doc.lastKnownModificationDate = modDate
+            doc.lastKnownDiskContent = text
             if doc.id == activeDocumentId {
                 runLiveAnalysisNow()
             }
@@ -1035,10 +1057,8 @@ public final class MarsWorkspace {
     }
 
     public func keepLocalChangesForExternalConflict(_ doc: MarsDocument) {
-        doc.externalModificationDetected = false
-        if let url = doc.fileURL {
-            doc.lastKnownModificationDate = Self.fileModificationDate(url) ?? Date()
-        }
+        doc.acknowledgeExternalDiskState()
+        scheduleAutoSaveIfNeeded(for: doc)
     }
 
     public func revertActiveDocumentToSaved() {
@@ -1194,14 +1214,15 @@ public final class MarsWorkspace {
             return
         }
         do {
-            let text = try Self.readFileString(from: canon)
             let modDate = Self.fileModificationDate(canon)
+            let text = try Self.readFileString(from: canon)
             let doc = MarsDocument(
                 title: canon.lastPathComponent,
                 fileURL: canon,
                 content: text,
                 isDirty: false,
                 lastKnownModificationDate: modDate,
+                lastKnownDiskContent: text,
                 isStarter: false,
                 externalModificationDetected: false
             )
@@ -1251,6 +1272,7 @@ public final class MarsWorkspace {
                 target.isStarter = false
                 target.externalModificationDetected = false
                 target.lastKnownModificationDate = Self.fileModificationDate(url)
+                target.lastKnownDiskContent = target.content
                 recordRecentFile(url)
                 refreshWorkspaceFolder()
                 saveSessionState()
@@ -1305,6 +1327,7 @@ public final class MarsWorkspace {
                 target.isStarter = false
                 target.externalModificationDetected = false
                 target.lastKnownModificationDate = Self.fileModificationDate(url)
+                target.lastKnownDiskContent = target.content
                 recordRecentFile(url)
                 if workspaceFolderURL == nil {
                     setWorkspaceFolder(url.deletingLastPathComponent())
@@ -1447,6 +1470,7 @@ public final class MarsWorkspace {
                     doc.isDirty = false
                     doc.externalModificationDetected = false
                     doc.lastKnownModificationDate = Self.fileModificationDate(url)
+                    doc.lastKnownDiskContent = doc.content
                 } catch {
                     doc.isDirty = true
                     appendMarsMessage("Assemble aborted: could not save \(url.path): \(error.localizedDescription)\n", kind: .stderr)
@@ -1471,6 +1495,7 @@ public final class MarsWorkspace {
                         other.isDirty = false
                         other.externalModificationDetected = false
                         other.lastKnownModificationDate = Self.fileModificationDate(otherURL)
+                        other.lastKnownDiskContent = other.content
                     } catch {
                         other.isDirty = true
                         appendMarsMessage("Assemble aborted: could not save sibling file \(otherURL.path): \(error.localizedDescription)\n", kind: .stderr)
@@ -2715,13 +2740,15 @@ public final class MarsWorkspace {
             if restoredDocs.contains(where: { $0.fileURL.map { Self.isSameFile($0, url) } == true }) {
                 continue
             }
+            let modDate = Self.fileModificationDate(url)
             if let text = try? Self.readFileString(from: url) {
                 let doc = MarsDocument(
                     title: url.lastPathComponent,
                     fileURL: url,
                     content: text,
                     isDirty: false,
-                    lastKnownModificationDate: Self.fileModificationDate(url),
+                    lastKnownModificationDate: modDate,
+                    lastKnownDiskContent: text,
                     isStarter: false,
                     externalModificationDetected: false
                 )

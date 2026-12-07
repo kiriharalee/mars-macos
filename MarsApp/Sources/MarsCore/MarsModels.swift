@@ -534,6 +534,14 @@ public enum NativeToolKind: String, CaseIterable, Identifiable, Hashable, Sendab
 
 // MARK: - Document Model
 
+public enum MarsExternalChangeStatus: Equatable, Sendable {
+    case unchanged
+    case initialized(modificationDate: Date)
+    case touchedWithoutContentChange(modificationDate: Date)
+    case matchesLocalContent(modificationDate: Date, diskContent: String)
+    case modified(modificationDate: Date, diskContent: String?)
+}
+
 @MainActor
 @Observable
 public final class MarsDocument: Identifiable {
@@ -547,6 +555,7 @@ public final class MarsDocument: Identifiable {
     public var pendingJumpLine: Int? = nil
     public var pendingJumpToken: Int = 0
     public var lastKnownModificationDate: Date? = nil
+    public var lastKnownDiskContent: String? = nil
     public var isStarter: Bool = false
     public var externalModificationDetected: Bool = false
 
@@ -557,6 +566,7 @@ public final class MarsDocument: Identifiable {
         content: String = "",
         isDirty: Bool = false,
         lastKnownModificationDate: Date? = nil,
+        lastKnownDiskContent: String? = nil,
         isStarter: Bool = false,
         externalModificationDetected: Bool = false
     ) {
@@ -566,6 +576,7 @@ public final class MarsDocument: Identifiable {
         self.content = content
         self.isDirty = isDirty
         self.lastKnownModificationDate = lastKnownModificationDate
+        self.lastKnownDiskContent = lastKnownDiskContent
         self.isStarter = isStarter
         self.externalModificationDetected = externalModificationDetected
     }
@@ -577,6 +588,64 @@ public final class MarsDocument: Identifiable {
     public func jumpTo(line: Int) {
         pendingJumpLine = max(1, line)
         pendingJumpToken &+= 1
+    }
+
+    public nonisolated static func fileModificationDate(_ url: URL) -> Date? {
+        var freshURL = url
+        freshURL.removeAllCachedResourceValues()
+        if let vals = try? freshURL.resourceValues(forKeys: [.contentModificationDateKey]),
+           let date = vals.contentModificationDate {
+            return date
+        }
+        return (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
+    public nonisolated static func readFileString(from url: URL) throws -> String {
+        if let utf8 = try? String(contentsOf: url, encoding: .utf8) {
+            return utf8
+        }
+        var usedEncoding: String.Encoding = .utf8
+        return try String(contentsOf: url, usedEncoding: &usedEncoding)
+    }
+
+    public nonisolated static func contentsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    public func evaluateExternalChange(tolerance: TimeInterval = 0.001) -> MarsExternalChangeStatus {
+        guard let url = fileURL,
+              let diskDate = Self.fileModificationDate(url) else {
+            return .unchanged
+        }
+        guard let knownDate = lastKnownModificationDate else {
+            return .initialized(modificationDate: diskDate)
+        }
+        guard diskDate.timeIntervalSince(knownDate) > tolerance else {
+            return .unchanged
+        }
+        guard let diskContent = try? Self.readFileString(from: url) else {
+            return .modified(modificationDate: diskDate, diskContent: nil)
+        }
+        if let knownContent = lastKnownDiskContent,
+           Self.contentsMatch(diskContent, knownContent) {
+            return .touchedWithoutContentChange(modificationDate: diskDate)
+        }
+        if !isDirty, Self.contentsMatch(diskContent, content) {
+            return .touchedWithoutContentChange(modificationDate: diskDate)
+        }
+        if isDirty, Self.contentsMatch(diskContent, content) {
+            return .matchesLocalContent(modificationDate: diskDate, diskContent: diskContent)
+        }
+        return .modified(modificationDate: diskDate, diskContent: diskContent)
+    }
+
+    public func acknowledgeExternalDiskState() {
+        externalModificationDetected = false
+        if let url = fileURL {
+            let diskDate = Self.fileModificationDate(url)
+            lastKnownDiskContent = try? Self.readFileString(from: url)
+            lastKnownModificationDate = diskDate ?? Date()
+        }
     }
 }
 
