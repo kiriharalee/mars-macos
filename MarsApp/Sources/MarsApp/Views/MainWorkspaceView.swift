@@ -140,24 +140,206 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
     }
 }
 
+// MARK: - Dismissible Contextual CS40A Beginner MIPS Tip Banner
+
+private struct BeginnerTipBannerView: View {
+    @Bindable var workspace: MarsWorkspace
+    let tip: MarsBeginnerTip
+
+    private var theme: MarsTheme { workspace.activeTheme }
+
+    private var accent: Color {
+        switch tip {
+        case .afterProgramRun: return .green
+        case .cliffTermination, .breakpointPaused: return .orange
+        case .assembleError, .runtimeException: return .red
+        case .editorBasics, .readyToRun: return theme.accentColor
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(accent.opacity(0.18))
+                Image(systemName: tip.symbol)
+                    .font(workspace.uiFont(12.5, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+            .frame(width: 26, height: 26)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(tip.title)
+                        .font(workspace.uiFont(11.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    Text("Tip \(workspace.activeBeginnerTipShowIndex)/\(workspace.beginnerTipsMaxShows)")
+                        .font(workspace.uiFont(9.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(accent.opacity(0.14), in: Capsule())
+                }
+
+                Text(tip.message)
+                    .font(workspace.uiFont(11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                quickActionButtons
+
+                Button("Turn Off Tips") {
+                    workspace.disableBeginnerTips()
+                }
+                .buttonStyle(.plain)
+                .font(workspace.uiFont(10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .help("Hide all beginner MIPS tips (re-enable anytime under Help → Show Beginner MIPS Tips)")
+
+                Button {
+                    workspace.dismissActiveBeginnerTip()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(workspace.uiFont(10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss Tip")
+                .help("Dismiss this tip")
+            }
+            .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(
+            ZStack {
+                theme.surfaceColor
+                accent.opacity(0.08)
+            }
+        )
+        .overlay(alignment: .leading) {
+            Rectangle()
+                .fill(accent.opacity(0.85))
+                .frame(width: 3)
+        }
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private var quickActionButtons: some View {
+        switch tip {
+        case .editorBasics:
+            Button {
+                Task { await workspace.assembleActiveDocument() }
+            } label: {
+                Label("Assemble", systemImage: "hammer.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .controlSize(.small)
+            .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+
+        case .readyToRun:
+            Button {
+                Task { await workspace.runProgram() }
+            } label: {
+                Label("Run", systemImage: "play.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .controlSize(.small)
+            .disabled(!workspace.canRunOrStep)
+
+        case .afterProgramRun:
+            Button {
+                workspace.mode = .edit
+            } label: {
+                Label("Back to Editor", systemImage: "pencil.line")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .controlSize(.small)
+
+            Button("Reset") {
+                Task { await workspace.resetSimulator() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!workspace.executionState.assembled || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+
+        case .cliffTermination, .runtimeException:
+            Button {
+                workspace.mode = .edit
+            } label: {
+                Label("Back to Editor", systemImage: "pencil.line")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .controlSize(.small)
+
+        case .breakpointPaused:
+            Button {
+                Task { await workspace.stepForward() }
+            } label: {
+                Label("Step", systemImage: "arrow.forward.to.line")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(accent)
+            .controlSize(.small)
+            .disabled(!workspace.canRunOrStep)
+
+            Button("Editor") {
+                workspace.mode = .edit
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+        case .assembleError:
+            EmptyView()
+        }
+    }
+}
+
 // MARK: - Dedicated Center Pane (Keeps Code Editor Mounted Across Edit ↔ Execute)
 
 private struct WorkspaceCenterPane: View {
     @Bindable var workspace: MarsWorkspace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
-            MipsEditorPaneView(workspace: workspace)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .opacity(workspace.mode == .edit ? 1 : 0)
-                .allowsHitTesting(workspace.mode == .edit)
-                .accessibilityHidden(workspace.mode != .edit)
+        VStack(spacing: 0) {
+            if let tip = workspace.activeBeginnerTip, !workspace.showOnboardingTour {
+                BeginnerTipBannerView(workspace: workspace, tip: tip)
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
 
-            if workspace.mode == .execute {
-                ExecuteWorkspaceView(workspace: workspace)
+            ZStack {
+                MipsEditorPaneView(workspace: workspace)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(workspace.mode == .edit ? 1 : 0)
+                    .allowsHitTesting(workspace.mode == .edit)
+                    .accessibilityHidden(workspace.mode != .edit)
+
+                if workspace.mode == .execute {
+                    ExecuteWorkspaceView(workspace: workspace)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: workspace.activeBeginnerTip)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: workspace.mode) { _, newMode in
             if newMode != .edit,

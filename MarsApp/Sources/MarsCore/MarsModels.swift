@@ -649,6 +649,199 @@ public final class MarsDocument: Identifiable {
     }
 }
 
+// MARK: - 2D Rect Coverage Helper (Active-Line Highlight Invalidation)
+
+public enum MarsRectCoverage {
+    /// Subtracts `subtractions` from `sources`, returning the uncovered non-empty strips.
+    public static func subtract(_ subtractions: [CGRect], from sources: [CGRect], epsilon: CGFloat = 0.01) -> [CGRect] {
+        var remaining = sources.filter { !$0.isNull && !$0.isEmpty }
+        guard !remaining.isEmpty else { return [] }
+
+        for sub in subtractions where !sub.isNull && !sub.isEmpty {
+            var next: [CGRect] = []
+            next.reserveCapacity(remaining.count)
+            for r in remaining {
+                let overlap = r.intersection(sub)
+                guard !overlap.isNull && !overlap.isEmpty else {
+                    next.append(r)
+                    continue
+                }
+                if overlap.minY > r.minY + epsilon {
+                    next.append(CGRect(x: r.minX, y: r.minY, width: r.width, height: overlap.minY - r.minY))
+                }
+                if overlap.maxY < r.maxY - epsilon {
+                    next.append(CGRect(x: r.minX, y: overlap.maxY, width: r.width, height: r.maxY - overlap.maxY))
+                }
+                if overlap.minX > r.minX + epsilon {
+                    next.append(CGRect(x: r.minX, y: overlap.minY, width: overlap.minX - r.minX, height: overlap.height))
+                }
+                if overlap.maxX < r.maxX - epsilon {
+                    next.append(CGRect(x: overlap.maxX, y: overlap.minY, width: r.maxX - overlap.maxX, height: overlap.height))
+                }
+            }
+            remaining = next
+            if remaining.isEmpty { break }
+        }
+        return remaining
+    }
+
+    /// Inserts `rect` into `rects`, coalescing any touching or overlapping horizontal/vertical strips.
+    public static func insertCoalesced(_ rect: CGRect, into rects: inout [CGRect], epsilon: CGFloat = 0.01) {
+        guard !rect.isNull && !rect.isEmpty else { return }
+        var merged = rect
+        var didMerge = true
+        while didMerge {
+            didMerge = false
+            var idx = rects.count - 1
+            while idx >= 0 {
+                let existing = rects[idx]
+                let sameHorizontalBand = abs(existing.minY - merged.minY) <= epsilon
+                    && abs(existing.height - merged.height) <= epsilon
+                    && merged.minX <= existing.maxX + epsilon
+                    && merged.maxX >= existing.minX - epsilon
+                let sameVerticalBand = abs(existing.minX - merged.minX) <= epsilon
+                    && abs(existing.width - merged.width) <= epsilon
+                    && merged.minY <= existing.maxY + epsilon
+                    && merged.maxY >= existing.minY - epsilon
+                if sameHorizontalBand || sameVerticalBand {
+                    merged = merged.union(existing)
+                    rects.remove(at: idx)
+                    didMerge = true
+                }
+                idx -= 1
+            }
+        }
+        rects.append(merged)
+    }
+}
+
+// MARK: - Beginner CS40A Contextual MIPS Tips
+
+public enum MarsBeginnerTip: String, CaseIterable, Identifiable, Codable, Sendable {
+    case editorBasics
+    case readyToRun
+    case afterProgramRun
+    case cliffTermination
+    case assembleError
+    case runtimeException
+    case breakpointPaused
+
+    public var id: String { rawValue }
+
+    public var symbol: String {
+        switch self {
+        case .editorBasics: return "lightbulb.max.fill"
+        case .readyToRun: return "play.circle.fill"
+        case .afterProgramRun: return "checkmark.circle.fill"
+        case .cliffTermination: return "exclamationmark.triangle.fill"
+        case .assembleError: return "hammer.circle.fill"
+        case .runtimeException: return "ladybug.fill"
+        case .breakpointPaused: return "pause.circle.fill"
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .editorBasics: return "Quick MIPS Tip — Editing & Assembling"
+        case .readyToRun: return "Assembled — Run or Step Through Code"
+        case .afterProgramRun: return "Program Finished — Return to Editor"
+        case .cliffTermination: return "Program Dropped Off the Bottom"
+        case .assembleError: return "Assembler Error — Jump to Line"
+        case .runtimeException: return "Runtime Exception — Check CP0"
+        case .breakpointPaused: return "Paused at Breakpoint"
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .editorBasics:
+            return "Put variables under .data and instructions under .text. Press Tab to accept opcode suggestions, click line numbers for breakpoints, and press ⌘B (F3) to assemble."
+        case .readyToRun:
+            return "Press ⌘R (F5) to run, ⌘' (F7) to step one instruction, or ⇧⌘' (F8) to backstep while watching registers update on the right."
+        case .afterProgramRun:
+            return "Click Edit in the top-left toolbar (or press ⌘1) to return to your code. View output in Run I/O below, or press ⇧⌘R (F12) to reset and run again."
+        case .cliffTermination:
+            return "End main cleanly with  li $v0, 10  followed by  syscall  so execution exits properly. Click Edit (⌘1) in the top-left toolbar to return to your code."
+        case .assembleError:
+            return "Click any error in MARS Messages below to jump straight to that line. Check that labels end with ':', registers start with '$', and strings use .asciiz."
+        case .runtimeException:
+            return "Check CP0 ($cause & $epc) in the right panel and MARS Messages below. Common causes: unaligned lw/sw (address not divisible by 4) or invalid memory address. Press ⌘1 to return to the Editor."
+        case .breakpointPaused:
+            return "Inspect live registers on the right and memory below. Press ⌘' (F7) to step, ⇧⌘' (F8) to backstep, ⌘R (F5) to continue, or ⌘1 to return to the Editor."
+        }
+    }
+
+    public var isEditorTip: Bool {
+        switch self {
+        case .editorBasics, .assembleError: return true
+        default: return false
+        }
+    }
+
+    public var isExecuteTip: Bool { !isEditorTip }
+}
+
+public struct MarsBeginnerTipsTracker: Equatable, Sendable {
+    public static let defaultMaxShowsPerTip = 3
+
+    public var isEnabled: Bool
+    public var maxShowsPerTip: Int
+    public var shownCounts: [String: Int]
+
+    public init(
+        isEnabled: Bool = true,
+        maxShowsPerTip: Int = MarsBeginnerTipsTracker.defaultMaxShowsPerTip,
+        shownCounts: [String: Int] = [:]
+    ) {
+        self.isEnabled = isEnabled
+        self.maxShowsPerTip = max(1, maxShowsPerTip)
+        self.shownCounts = shownCounts
+    }
+
+    public func shownCount(for tip: MarsBeginnerTip) -> Int {
+        shownCounts[tip.rawValue, default: 0]
+    }
+
+    public func remainingShows(for tip: MarsBeginnerTip) -> Int {
+        max(0, maxShowsPerTip - shownCount(for: tip))
+    }
+
+    public var hasAnyRemainingTip: Bool {
+        MarsBeginnerTip.allCases.contains { remainingShows(for: $0) > 0 }
+    }
+
+    /// Consumes one display quota for `tip` if enabled and still under `maxShowsPerTip`.
+    /// Returns the 1-based show index (e.g., 1, 2, 3) when the tip should be displayed, or `nil` otherwise.
+    @discardableResult
+    public mutating func recordTrigger(for tip: MarsBeginnerTip) -> Int? {
+        guard isEnabled else { return nil }
+        let current = shownCount(for: tip)
+        guard current < maxShowsPerTip else { return nil }
+        let next = current + 1
+        shownCounts[tip.rawValue] = next
+        return next
+    }
+
+    public mutating func disableAll() {
+        isEnabled = false
+    }
+
+    public mutating func setEnabled(_ enabled: Bool, resetIfExhausted: Bool = true) {
+        isEnabled = enabled
+        if enabled && resetIfExhausted {
+            // Reset any tip that already hit the cap so explicitly turning tips back on shows them again.
+            for tip in MarsBeginnerTip.allCases where shownCount(for: tip) >= maxShowsPerTip {
+                shownCounts[tip.rawValue] = 0
+            }
+        }
+    }
+
+    public mutating func resetAllAndEnable() {
+        isEnabled = true
+        shownCounts.removeAll()
+    }
+}
+
 // MARK: - Backend Data Models
 
 public struct AssemblerErrorItem: Identifiable, Hashable, Sendable {

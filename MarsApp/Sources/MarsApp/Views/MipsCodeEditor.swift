@@ -309,6 +309,8 @@ public struct MipsEditorPaneView: View {
     @ViewState private var findMatchCount: Int = 0
     @ViewState private var findCurrentMatchIndex: Int = 0
     @ViewState private var hoveredCompletionId: String? = nil
+    @ViewState private var measuredCompletionFooterKey: String = ""
+    @ViewState private var measuredCompletionFooterHeight: CGFloat = 0
     @FocusState private var focusedFindField: FindField?
 
     private var theme: MarsTheme { workspace.activeTheme }
@@ -899,12 +901,51 @@ public struct MipsEditorPaneView: View {
     private func inlineAutocompleteDropdown(editorSize: CGSize) -> some View {
         let items = completionController.items
         let anchor = completionController.anchorRectInEditor
-        let popupWidth = min(max(320, min(390, 355 * s)), max(240, editorSize.width - 16))
+        let popupWidth = min(max(340, min(520, 440 * s)), max(240, editorSize.width - 16))
         let rowHeight: CGFloat = max(23, 24 * s)
         let visibleCount = min(7, items.count)
         let listHeight = CGFloat(visibleCount) * rowHeight + 6
-        let footerHeight: CGFloat = max(23, 24 * s)
-        let totalHeight = listHeight + 1 + footerHeight
+
+        let detailText = (completionController.selectedItem?.detail ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let legendText = "↑↓  ⇥ Accept  Esc"
+        let footerHorizontalPadding: CGFloat = 9
+        let footerContentWidth = max(120, popupWidth - footerHorizontalPadding * 2)
+
+        let detailFont = NSFont.systemFont(ofSize: 10.5 * s)
+        let legendFont = NSFont.systemFont(ofSize: 9.5 * s, weight: .medium)
+        let legendSize = (legendText as NSString).size(withAttributes: [.font: legendFont])
+        let singleLineDetailWidth = detailText.isEmpty
+            ? 0
+            : (detailText as NSString).size(withAttributes: [.font: detailFont]).width
+        let fitsSingleLine = detailText.isEmpty
+            || (ceil(singleLineDetailWidth) + 18 + ceil(legendSize.width) <= footerContentWidth)
+
+        let compactFooterHeight: CGFloat = max(23, 24 * s)
+        let estimatedFooterHeight: CGFloat
+        if fitsSingleLine {
+            estimatedFooterHeight = compactFooterHeight
+        } else {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            paragraph.lineSpacing = 1.5
+            let wrappedBounds = (detailText as NSString).boundingRect(
+                with: CGSize(width: max(120, footerContentWidth - 2), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: detailFont, .paragraphStyle: paragraph]
+            )
+            estimatedFooterHeight = ceil(wrappedBounds.height) + 4 + ceil(legendSize.height) + 12
+        }
+
+        let footerMeasureKey = "\(detailText)|\(Int(popupWidth.rounded()))|\(Int((s * 100).rounded()))"
+        let resolvedFooterHeight = (measuredCompletionFooterKey == footerMeasureKey && measuredCompletionFooterHeight > 0)
+            ? measuredCompletionFooterHeight
+            : estimatedFooterHeight
+
+        let maxPopupHeight = max(80, editorSize.height - 8)
+        let maxListHeight = max(rowHeight + 6, maxPopupHeight - 1 - resolvedFooterHeight)
+        let clampedListHeight = min(listHeight, maxListHeight)
+        let totalHeight = clampedListHeight + 1 + resolvedFooterHeight
 
         let spaceBelow = editorSize.height - anchor.maxY - 6
         let spaceAbove = anchor.minY - 6
@@ -916,7 +957,7 @@ public struct MipsEditorPaneView: View {
 
         return VStack(spacing: 0) {
             ScrollViewReader { scrollProxy in
-                ScrollView(.vertical, showsIndicators: items.count > 7) {
+                ScrollView(.vertical, showsIndicators: items.count > 7 || clampedListHeight < listHeight) {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                             autocompleteRow(item: item, index: idx, rowHeight: rowHeight)
@@ -926,7 +967,7 @@ public struct MipsEditorPaneView: View {
                     .padding(.vertical, 3)
                     .padding(.horizontal, 3)
                 }
-                .frame(height: listHeight)
+                .frame(height: clampedListHeight)
                 .onChange(of: completionController.selectedIndex) { _, newIdx in
                     if items.indices.contains(newIdx) {
                         scrollProxy.scrollTo(items[newIdx].id, anchor: .center)
@@ -938,22 +979,56 @@ public struct MipsEditorPaneView: View {
                 .fill(Color.white.opacity(0.10))
                 .frame(height: 1)
 
-            // Compact 1-line description + keyboard legend footer
-            HStack(spacing: 8) {
-                Text(completionController.selectedItem?.detail ?? "")
-                    .font(workspace.uiFont(10.5))
-                    .foregroundStyle(theme.mutedTextColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                Text("↑↓  ⇥ Accept  Esc")
-                    .font(workspace.uiFont(9.5, weight: .medium))
-                    .foregroundStyle(theme.mutedTextColor.opacity(0.75))
-                    .fixedSize()
+            // Full wrapped description + keyboard legend footer (single-line when compact)
+            Group {
+                if fitsSingleLine {
+                    HStack(spacing: 8) {
+                        Text(detailText)
+                            .font(workspace.uiFont(10.5))
+                            .foregroundStyle(theme.mutedTextColor)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Text(legendText)
+                            .font(workspace.uiFont(9.5, weight: .medium))
+                            .foregroundStyle(theme.mutedTextColor.opacity(0.75))
+                            .fixedSize()
+                    }
+                    .padding(.horizontal, footerHorizontalPadding)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: compactFooterHeight)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(detailText)
+                            .font(workspace.uiFont(10.5))
+                            .foregroundStyle(theme.mutedTextColor)
+                            .lineSpacing(1.5)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack {
+                            Spacer(minLength: 0)
+                            Text(legendText)
+                                .font(workspace.uiFont(9.5, weight: .medium))
+                                .foregroundStyle(theme.mutedTextColor.opacity(0.75))
+                                .fixedSize()
+                        }
+                    }
+                    .padding(.horizontal, footerHorizontalPadding)
+                    .padding(.vertical, 6)
+                }
             }
-            .padding(.horizontal, 8)
-            .frame(height: footerHeight)
             .background(theme.surfaceColor.opacity(0.85))
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                guard newHeight > 0 else { return }
+                if measuredCompletionFooterKey != footerMeasureKey
+                    || abs(measuredCompletionFooterHeight - newHeight) > 0.5 {
+                    measuredCompletionFooterKey = footerMeasureKey
+                    measuredCompletionFooterHeight = newHeight
+                }
+            }
         }
         .frame(width: popupWidth)
         .background(theme.elevatedColor)
@@ -2622,7 +2697,8 @@ final class MipsNSTextView: NSTextView {
     private var lineOffsetsCacheValid: Bool = false
     private var lastCurrentLineHighlightRect: NSRect = .null
     private var drawnLineHighlightRects: [NSRect] = []
-    private var hasPendingStaleHighlightCleanup: Bool = false
+    private var hasPendingHighlightCleanup: Bool = false
+    private var consecutiveHighlightCleanupAttempts: Int = 0
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastMatchedParenDirtyRects: [NSRect] = []
     nonisolated(unsafe) private var commandObservers: [NSObjectProtocol] = []
@@ -2710,6 +2786,22 @@ final class MipsNSTextView: NSTextView {
             lastLayoutBoundsWidth = bounds.width
             invalidateSelectionVisuals()
         }
+    }
+
+    override func setNeedsDisplay(_ invalidRect: NSRect, avoidAdditionalLayout flag: Bool) {
+        var expanded = invalidRect
+        if highlightCurrentLine,
+           !expanded.isNull,
+           !expanded.isEmpty,
+           expanded.minX > 0,
+           expanded.minX.isFinite,
+           expanded.width.isFinite,
+           expanded.minX <= textContainerOrigin.x + 2 {
+            // AppKit invalidates edited lines starting at textContainerOrigin.x (5pt), skipping the left accent bar.
+            expanded.size.width += expanded.minX
+            expanded.origin.x = 0
+        }
+        super.setNeedsDisplay(expanded, avoidAdditionalLayout: flag)
     }
 
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting stillSelectingFlag: Bool) {
@@ -3036,11 +3128,16 @@ final class MipsNSTextView: NSTextView {
             }
             let glyphRange = lm.glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
             if glyphRange.location < lm.numberOfGlyphs {
-                lineRect = lm.lineFragmentRect(
+                let fastRect = lm.lineFragmentRect(
                     forGlyphAt: glyphRange.location,
                     effectiveRange: nil,
                     withoutAdditionalLayout: !ensureLayout
                 )
+                if fastRect.height > 0 {
+                    lineRect = fastRect
+                } else {
+                    lineRect = lm.lineFragmentRect(forGlyphAt: glyphRange.location, effectiveRange: nil)
+                }
             } else {
                 lineRect = lm.extraLineFragmentRect
             }
@@ -3070,76 +3167,53 @@ final class MipsNSTextView: NSTextView {
             drawnLineHighlightRects.removeAll(keepingCapacity: true)
             return
         }
-
-        let eps: CGFloat = 0.01
-        var remaining: [NSRect] = []
-        remaining.reserveCapacity(drawnLineHighlightRects.count)
-        for raw in drawnLineHighlightRects {
-            let clipped = raw.intersection(retainBounds)
-            if !clipped.isEmpty {
-                remaining.append(clipped)
-            }
+        let clipped = drawnLineHighlightRects.compactMap { raw -> NSRect? in
+            let r = raw.intersection(retainBounds)
+            return r.isEmpty ? nil : r
         }
-
-        for cleared in clearedRects where !cleared.isEmpty {
-            var next: [NSRect] = []
-            next.reserveCapacity(remaining.count)
-            for r in remaining {
-                let overlap = r.intersection(cleared)
-                guard !overlap.isEmpty else {
-                    next.append(r)
-                    continue
-                }
-                if overlap.minY > r.minY + eps {
-                    next.append(NSRect(x: r.minX, y: r.minY, width: r.width, height: overlap.minY - r.minY))
-                }
-                if overlap.maxY < r.maxY - eps {
-                    next.append(NSRect(x: r.minX, y: overlap.maxY, width: r.width, height: r.maxY - overlap.maxY))
-                }
-                if overlap.minX > r.minX + eps {
-                    next.append(NSRect(x: r.minX, y: overlap.minY, width: overlap.minX - r.minX, height: overlap.height))
-                }
-                if overlap.maxX < r.maxX - eps {
-                    next.append(NSRect(x: overlap.maxX, y: overlap.minY, width: r.maxX - overlap.maxX, height: overlap.height))
-                }
-            }
-            remaining = next
-            if remaining.isEmpty { break }
-        }
-
-        drawnLineHighlightRects = remaining
+        drawnLineHighlightRects = MarsRectCoverage.subtract(clearedRects, from: clipped)
     }
 
     private func recordDrawnLineHighlight(_ painted: NSRect) {
-        guard !painted.isEmpty else { return }
-        let eps: CGFloat = 0.01
-        var merged = painted
-        var idx = drawnLineHighlightRects.count - 1
-        while idx >= 0 {
-            let existing = drawnLineHighlightRects[idx]
-            if abs(existing.minY - merged.minY) <= eps && abs(existing.height - merged.height) <= eps,
-               merged.minX <= existing.maxX + eps && merged.maxX >= existing.minX - eps {
-                merged = merged.union(existing)
-                drawnLineHighlightRects.remove(at: idx)
+        MarsRectCoverage.insertCoalesced(painted, into: &drawnLineHighlightRects)
+    }
+
+    private func missingVisibleHighlightRects(for highlightRect: NSRect) -> [NSRect] {
+        guard !highlightRect.isNull, !visibleRect.isEmpty else { return [] }
+        let visibleHighlight = highlightRect.intersection(visibleRect).intersection(bounds)
+        guard !visibleHighlight.isEmpty else { return [] }
+        return MarsRectCoverage.subtract(drawnLineHighlightRects, from: [visibleHighlight])
+    }
+
+    private func staleHighlightRects(for highlightRect: NSRect, clipToVisible: Bool) -> [NSRect] {
+        guard !drawnLineHighlightRects.isEmpty else { return [] }
+        let candidates: [NSRect]
+        if clipToVisible {
+            guard !visibleRect.isEmpty else { return [] }
+            candidates = drawnLineHighlightRects.compactMap { r -> NSRect? in
+                let v = r.intersection(visibleRect)
+                return v.isEmpty ? nil : v
             }
-            idx -= 1
+        } else {
+            candidates = drawnLineHighlightRects
         }
-        drawnLineHighlightRects.append(merged)
+        let active = highlightRect.isNull ? [] : [highlightRect]
+        return MarsRectCoverage.subtract(active, from: candidates)
     }
 
     func invalidateStaleLineHighlightsIfVisible() {
-        guard !drawnLineHighlightRects.isEmpty, !visibleRect.isEmpty else { return }
+        guard !visibleRect.isEmpty else { return }
         let currentRect = computeCurrentLineHighlightRect(ensureLayout: false)
-        let activeBounds = currentRect.isNull ? .null : currentRect.insetBy(dx: -0.01, dy: -0.01)
-        for stale in drawnLineHighlightRects where stale.intersects(visibleRect) {
-            if activeBounds.isNull || !activeBounds.contains(stale) {
-                invalidateFullWidthBand(stale)
-            }
+        for stale in staleHighlightRects(for: currentRect, clipToVisible: true) {
+            invalidateFullWidthBand(stale)
+        }
+        if !missingVisibleHighlightRects(for: currentRect).isEmpty {
+            invalidateFullWidthBand(currentRect)
         }
     }
 
-    private func flushStaleLineHighlights() {
-        hasPendingStaleHighlightCleanup = false
+    private func flushLineHighlightDiscrepancies() {
+        hasPendingHighlightCleanup = false
         guard window != nil else { return }
         invalidateSelectionVisuals()
     }
@@ -3166,13 +3240,16 @@ final class MipsNSTextView: NSTextView {
     func invalidateSelectionVisuals() {
         let newLineRect = computeCurrentLineHighlightRect()
         if lastCurrentLineHighlightRect != newLineRect {
+            consecutiveHighlightCleanupAttempts = 0
             invalidateFullWidthBand(lastCurrentLineHighlightRect)
             invalidateFullWidthBand(newLineRect)
             lastCurrentLineHighlightRect = newLineRect
         }
-        let activeBounds = newLineRect.isNull ? .null : newLineRect.insetBy(dx: -0.01, dy: -0.01)
-        for stale in drawnLineHighlightRects where activeBounds.isNull || !activeBounds.contains(stale) {
+        for stale in staleHighlightRects(for: newLineRect, clipToVisible: false) {
             invalidateFullWidthBand(stale)
+        }
+        if !missingVisibleHighlightRects(for: newLineRect).isEmpty {
+            invalidateFullWidthBand(newLineRect)
         }
 
         let newParenRects = computeMatchedParenRects()
@@ -3635,17 +3712,19 @@ final class MipsNSTextView: NSTextView {
             }
         }
 
-        if !hasPendingStaleHighlightCleanup, window != nil, !visibleRect.isEmpty {
-            let activeBounds = highlightRect.isNull ? .null : highlightRect.insetBy(dx: -0.01, dy: -0.01)
-            let hasVisibleStale = drawnLineHighlightRects.contains { r in
-                guard r.intersects(visibleRect) else { return false }
-                return activeBounds.isNull || !activeBounds.contains(r)
-            }
-            if hasVisibleStale {
-                hasPendingStaleHighlightCleanup = true
-                DispatchQueue.main.async { [weak self] in
-                    self?.flushStaleLineHighlights()
+        if window != nil, !visibleRect.isEmpty {
+            let hasVisibleStale = !staleHighlightRects(for: highlightRect, clipToVisible: true).isEmpty
+            let hasVisibleMissing = !missingVisibleHighlightRects(for: highlightRect).isEmpty
+            if hasVisibleStale || hasVisibleMissing {
+                if !hasPendingHighlightCleanup && consecutiveHighlightCleanupAttempts < 3 {
+                    hasPendingHighlightCleanup = true
+                    consecutiveHighlightCleanupAttempts += 1
+                    DispatchQueue.main.async { [weak self] in
+                        self?.flushLineHighlightDiscrepancies()
+                    }
                 }
+            } else {
+                consecutiveHighlightCleanupAttempts = 0
             }
         }
 

@@ -56,7 +56,16 @@ public final class MarsWorkspace {
     public var backendError: String? = nil
 
     // MARK: - Layout & Modes
-    public var mode: WorkspaceMode = .edit
+    public var mode: WorkspaceMode = .edit {
+        didSet {
+            guard mode != oldValue else { return }
+            if mode == .edit, activeBeginnerTip?.isExecuteTip == true {
+                activeBeginnerTip = nil
+            } else if mode == .execute, activeBeginnerTip?.isEditorTip == true {
+                activeBeginnerTip = nil
+            }
+        }
+    }
     public var showInspector: Bool = true {
         didSet {
             guard !isRestoringSession else { return }
@@ -89,6 +98,9 @@ public final class MarsWorkspace {
     public var showTemplateSheet: Bool = false
     public var showOnboardingTour: Bool = false
     public var onboardingStep: Int = 0
+    public var beginnerTipsEnabled: Bool = true
+    public var activeBeginnerTip: MarsBeginnerTip? = nil
+    public var activeBeginnerTipShowIndex: Int = 1
     public var showSpeedPopover: Bool = false
     public var showScalePopover: Bool = false
     public var showThemeFXPopover: Bool = false
@@ -206,6 +218,8 @@ public final class MarsWorkspace {
     private var assembledContentSnapshot: String? = nil
     private var isShuttingDown: Bool = false
     private var isRestoringSession: Bool = false
+    private var isAutomatedQARun: Bool = false
+    private var beginnerTipsTracker = MarsBeginnerTipsTracker()
     private var sawMissingJavaMessage: Bool = false
     private var highestSeenRunId: Int = 0
     private var minimumAcceptedRunId: Int = 0
@@ -223,6 +237,8 @@ public final class MarsWorkspace {
     private static let udShowInspectorKey = "mars.ui.showInspector"
     private static let udShowConsoleKey = "mars.ui.showConsole"
     private static let udRunSpeedIndexKey = "mars.runSpeedIndex"
+    private static let udBeginnerTipsEnabledKey = "mars.tips.enabled"
+    private static let udBeginnerTipsCountsKey = "mars.tips.shownCounts"
     private static let maxConsoleEntries = 2_000
     private static let maxConsoleChars = 250_000
     private static let trimmedConsoleChars = 200_000
@@ -344,6 +360,9 @@ public final class MarsWorkspace {
             #endif
         }()
 
+        isAutomatedQARun = isAutomatedQA
+        loadBeginnerTipsState()
+
         if !isAutomatedQA {
             restoreSessionState()
         }
@@ -369,6 +388,8 @@ public final class MarsWorkspace {
 
         if !isAutomatedQA && !UserDefaults.standard.bool(forKey: "mars.hasCompletedOnboarding") {
             showOnboardingTour = true
+        } else if !isAutomatedQA {
+            presentContextualBeginnerTipForCurrentState()
         }
 
         lastAnalyzedSuggestionMode = settings.suggestionMode
@@ -411,12 +432,98 @@ public final class MarsWorkspace {
         }
     }
 
+    public var beginnerTipsMaxShows: Int {
+        beginnerTipsTracker.maxShowsPerTip
+    }
+
+    private func loadBeginnerTipsState() {
+        let ud = UserDefaults.standard
+        let enabled = ud.object(forKey: Self.udBeginnerTipsEnabledKey) == nil
+            ? true
+            : ud.bool(forKey: Self.udBeginnerTipsEnabledKey)
+        var counts: [String: Int] = [:]
+        if let raw = ud.dictionary(forKey: Self.udBeginnerTipsCountsKey) {
+            for (k, v) in raw {
+                if let n = v as? Int {
+                    counts[k] = n
+                } else if let n = v as? NSNumber {
+                    counts[k] = n.intValue
+                }
+            }
+        }
+        beginnerTipsTracker = MarsBeginnerTipsTracker(isEnabled: enabled, shownCounts: counts)
+        beginnerTipsEnabled = beginnerTipsTracker.isEnabled
+    }
+
+    private func saveBeginnerTipsState() {
+        let ud = UserDefaults.standard
+        ud.set(beginnerTipsTracker.isEnabled, forKey: Self.udBeginnerTipsEnabledKey)
+        ud.set(beginnerTipsTracker.shownCounts, forKey: Self.udBeginnerTipsCountsKey)
+    }
+
+    public func triggerBeginnerTip(_ tip: MarsBeginnerTip) {
+        guard !isAutomatedQARun, !showOnboardingTour, beginnerTipsTracker.isEnabled else { return }
+        if activeBeginnerTip == tip { return }
+        guard let showIdx = beginnerTipsTracker.recordTrigger(for: tip) else { return }
+        activeBeginnerTip = tip
+        activeBeginnerTipShowIndex = showIdx
+        saveBeginnerTipsState()
+    }
+
+    public func presentContextualBeginnerTipForCurrentState() {
+        guard !isAutomatedQARun, !showOnboardingTour, beginnerTipsTracker.isEnabled else { return }
+        switch mode {
+        case .edit:
+            triggerBeginnerTip(.editorBasics)
+        case .execute:
+            if isTerminated {
+                triggerBeginnerTip(.afterProgramRun)
+            } else if executionState.assembled && !executionState.running {
+                triggerBeginnerTip(.readyToRun)
+            }
+        }
+    }
+
+    public func dismissActiveBeginnerTip() {
+        activeBeginnerTip = nil
+    }
+
+    public func disableBeginnerTips() {
+        beginnerTipsTracker.disableAll()
+        beginnerTipsEnabled = false
+        activeBeginnerTip = nil
+        saveBeginnerTipsState()
+    }
+
+    public func setBeginnerTipsEnabled(_ enabled: Bool) {
+        beginnerTipsTracker.setEnabled(enabled, resetIfExhausted: true)
+        beginnerTipsEnabled = enabled
+        saveBeginnerTipsState()
+        if enabled {
+            presentContextualBeginnerTipForCurrentState()
+        } else {
+            activeBeginnerTip = nil
+        }
+    }
+
     public func completeOnboarding() {
         showOnboardingTour = false
         UserDefaults.standard.set(true, forKey: "mars.hasCompletedOnboarding")
+        presentContextualBeginnerTipForCurrentState()
     }
 
     public func startOnboardingTour() {
+        activeBeginnerTip = nil
+        onboardingStep = 0
+        showOnboardingTour = true
+    }
+
+    public func restartTutorialAndResetTips() {
+        UserDefaults.standard.set(false, forKey: "mars.hasCompletedOnboarding")
+        beginnerTipsTracker.resetAllAndEnable()
+        beginnerTipsEnabled = true
+        activeBeginnerTip = nil
+        saveBeginnerTipsState()
         onboardingStep = 0
         showOnboardingTour = true
     }
@@ -715,6 +822,7 @@ public final class MarsWorkspace {
             appendRunIO("\n-- program is finished running (dropped off bottom) --\n", kind: .systemBanner)
             statusHeadline = "Finished"
             statusBadgeColor = .green
+            triggerBeginnerTip(.cliffTermination)
         case "NORMAL_TERMINATION":
             isTerminated = true
             if let code = exitCode, code != 0 {
@@ -725,10 +833,12 @@ public final class MarsWorkspace {
                 statusHeadline = "Finished"
             }
             statusBadgeColor = .green
+            triggerBeginnerTip(.afterProgramRun)
         case "BREAKPOINT":
             isTerminated = false
             statusHeadline = "Paused at Breakpoint"
             statusBadgeColor = .orange
+            triggerBeginnerTip(.breakpointPaused)
         case "PAUSED":
             isTerminated = false
             statusHeadline = "Paused"
@@ -744,6 +854,7 @@ public final class MarsWorkspace {
             appendRunIO("\n-- program is finished running (runtime exception) --\n", kind: .stderr)
             statusHeadline = "Runtime Exception"
             statusBadgeColor = .red
+            triggerBeginnerTip(.runtimeException)
         default:
             isTerminated = done
             if done {
@@ -752,6 +863,7 @@ public final class MarsWorkspace {
                 } else {
                     appendRunIO("\n-- program is finished running --\n", kind: .systemBanner)
                 }
+                triggerBeginnerTip(.afterProgramRun)
             }
             statusHeadline = done ? "Finished" : "Paused"
             statusBadgeColor = done ? .green : .secondary
@@ -1580,6 +1692,7 @@ public final class MarsWorkspace {
                 selectDataSegmentPreset(.data)
                 await refreshDataSegment()
                 await refreshActiveToolsIfConnected()
+                triggerBeginnerTip(.readyToRun)
             } else {
                 assembledDocumentId = nil
                 assembledContentSnapshot = nil
@@ -1599,6 +1712,7 @@ public final class MarsWorkspace {
                 if let firstErr = errs.first(where: { !$0.isWarning && $0.line > 0 }) {
                     jumpToError(firstErr)
                 }
+                triggerBeginnerTip(.assembleError)
             }
         } catch {
             appendMarsMessage("Assemble error: \(error.localizedDescription)\n", kind: .stderr)
@@ -1611,6 +1725,7 @@ public final class MarsWorkspace {
         guard canRunOrStep else { return }
         let activeBps = breakpointsEnabled ? Array(breakpoints) : []
         executionState.running = true
+        activeBeginnerTip = nil
         statusHeadline = "Running"
         statusBadgeColor = .blue
         showConsole = true
@@ -1659,6 +1774,7 @@ public final class MarsWorkspace {
                 activeConsoleTab = .messages
                 statusHeadline = "Runtime Exception"
                 statusBadgeColor = .red
+                triggerBeginnerTip(.runtimeException)
             } else if (res["done"] as? Bool) == true {
                 applyTerminationReason(
                     reason: reason.isEmpty ? "NORMAL_TERMINATION" : reason,
@@ -1735,6 +1851,11 @@ public final class MarsWorkspace {
                 applyExecutionState(MarsEngineClient.parseState(stDict))
             }
             isTerminated = false
+            if activeBeginnerTip == .afterProgramRun
+                || activeBeginnerTip == .cliffTermination
+                || activeBeginnerTip == .runtimeException {
+                activeBeginnerTip = nil
+            }
             selectedDataAddress = nil
             changedDataAddresses = []
             appendRunIO("\nReset: reset completed.\n\n", kind: .systemBanner)

@@ -383,4 +383,82 @@ struct MarsModelsAndThemeTests {
         #expect(!MarsDocument.contentsMatch("e\u{0301}", "\u{00E9}"))
         #expect(MarsDocument.contentsMatch("café\n", "café\n"))
     }
+
+    // MARK: - Active-Line Highlight 2D Coverage Helper
+
+    @Test("MarsRectCoverage detects stale lines, missing bottom/left slivers, and coalesces steady-state edits")
+    func rectCoverageTests() {
+        let line16 = CGRect(x: 0, y: 155, width: 800, height: 20)
+        let line17 = CGRect(x: 0, y: 175, width: 800, height: 20)
+
+        // 1. Stale previous line (double-line bug) is reported outside active line
+        var drawn: [CGRect] = [line16, line17]
+        let stale = MarsRectCoverage.subtract([line17], from: drawn)
+        #expect(stale == [line16])
+
+        // 2. Partial bottom sliver (only 2.5pt overlap drawn on line 16) reports top 17.5pt missing
+        let bottomSliver = CGRect(x: 0, y: 172.5, width: 800, height: 2.5)
+        let missingTop = MarsRectCoverage.subtract([bottomSliver], from: [line16])
+        #expect(missingTop == [CGRect(x: 0, y: 155, width: 800, height: 17.5)])
+
+        // 3. Typing inside textContainer (x = 5..800) leaves left 5pt inset missing until healed
+        let bodyOnly = CGRect(x: 5, y: 155, width: 795, height: 20)
+        let missingLeft = MarsRectCoverage.subtract([bottomSliver, bodyOnly], from: [line16])
+        #expect(missingLeft == [CGRect(x: 0, y: 155, width: 5, height: 17.5)])
+
+        // 4. Steady-state edit on an already-painted line clears x=5..800 and repaints it -> coalesces back to 1 rect
+        drawn = [line16]
+        drawn = MarsRectCoverage.subtract([bodyOnly], from: drawn)
+        #expect(drawn == [CGRect(x: 0, y: 155, width: 5, height: 20)])
+        MarsRectCoverage.insertCoalesced(bodyOnly, into: &drawn)
+        #expect(drawn == [line16])
+        #expect(MarsRectCoverage.subtract(drawn, from: [line16]).isEmpty)
+        #expect(MarsRectCoverage.subtract([line16], from: drawn).isEmpty)
+
+        // 5. Vertical adjacent strips coalesce back into a single band
+        var vertical: [CGRect] = [bottomSliver]
+        MarsRectCoverage.insertCoalesced(CGRect(x: 0, y: 155, width: 800, height: 17.5), into: &vertical)
+        #expect(vertical == [line16])
+    }
+
+    // MARK: - Beginner CS40A Contextual Tips Tracker
+
+    @Test("MarsBeginnerTipsTracker caps shows at 3 per tip, disables cleanly, and resets on re-enable/restart")
+    func beginnerTipsTrackerTests() {
+        var tracker = MarsBeginnerTipsTracker()
+        #expect(tracker.isEnabled == true)
+        #expect(tracker.maxShowsPerTip == 3)
+
+        // Shows up to 3 times per tip independently
+        #expect(tracker.recordTrigger(for: .afterProgramRun) == 1)
+        #expect(tracker.recordTrigger(for: .afterProgramRun) == 2)
+        #expect(tracker.recordTrigger(for: .afterProgramRun) == 3)
+        #expect(tracker.recordTrigger(for: .afterProgramRun) == nil)
+        #expect(tracker.remainingShows(for: .afterProgramRun) == 0)
+
+        #expect(tracker.recordTrigger(for: .editorBasics) == 1)
+        #expect(tracker.remainingShows(for: .editorBasics) == 2)
+
+        // Disabling suppresses all tips
+        tracker.disableAll()
+        #expect(tracker.isEnabled == false)
+        #expect(tracker.recordTrigger(for: .editorBasics) == nil)
+        #expect(tracker.recordTrigger(for: .readyToRun) == nil)
+
+        // Re-enabling via Help toggle resets exhausted tips while keeping partially-seen tips intact
+        tracker.setEnabled(true, resetIfExhausted: true)
+        #expect(tracker.isEnabled == true)
+        #expect(tracker.shownCount(for: .afterProgramRun) == 0)
+        #expect(tracker.shownCount(for: .editorBasics) == 1)
+        #expect(tracker.recordTrigger(for: .afterProgramRun) == 1)
+
+        // Restart Tutorial & Bring Back Tips resets every tip count to 0 and enables tips
+        tracker.disableAll()
+        tracker.resetAllAndEnable()
+        #expect(tracker.isEnabled == true)
+        for tip in MarsBeginnerTip.allCases {
+            #expect(tracker.shownCount(for: tip) == 0)
+            #expect(tracker.remainingShows(for: tip) == 3)
+        }
+    }
 }

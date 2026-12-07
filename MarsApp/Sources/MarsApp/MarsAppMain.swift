@@ -607,6 +607,15 @@ struct MarsMacApp: App {
                 }
                 .keyboardShortcut("?", modifiers: [.command, .option])
 
+                Toggle("Show Beginner MIPS Tips", isOn: Binding(
+                    get: { workspace.beginnerTipsEnabled },
+                    set: { workspace.setBeginnerTipsEnabled($0) }
+                ))
+
+                Button("Restart Tutorial & Bring Back Tips") {
+                    workspace.restartTutorialAndResetTips()
+                }
+
                 Divider()
 
                 Button("MARS & MIPS Instruction Reference") {
