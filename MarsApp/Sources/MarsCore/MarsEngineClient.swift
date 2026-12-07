@@ -35,7 +35,8 @@ public enum MarsBackendEvent: Sendable {
     case runIO(String)
     case clearRunIO
     case marsMessage(String)
-    case stateTick(ExecutionStateSnapshot, textSegment: [TextSegmentRow]?)
+    case stateTick(ExecutionStateSnapshot, textSegment: [TextSegmentRow]?, runId: Int?)
+    case runProgress(totalInstructions: Int, runId: Int?)
     case runFinished(
         done: Bool,
         reason: String,
@@ -47,7 +48,7 @@ public enum MarsBackendEvent: Sendable {
     )
     case inputRequest(PendingInputRequest)
     case dialogRequest(PendingDialogRequest)
-    case mmioDisplay(charCode: Int, clear: Bool)
+    case mmioDisplay(text: String, clear: Bool)
     case terminated(status: Int32)
 }
 
@@ -108,6 +109,307 @@ public struct NewlineByteFramer: Sendable {
     }
 }
 
+/// Pull-based bounded coalescing event queue bridging high-rate backend stdout
+/// events to SwiftUI's `@MainActor` consumer without unbounded buffering or
+/// head-of-line blocking of lifecycle events like `run_finished`.
+public final class CoalescingEventRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queue: [MarsBackendEvent] = []
+    private var waiter: CheckedContinuation<MarsBackendEvent?, Never>? = nil
+    private var finished: Bool = false
+
+    public let maxCoalescedRunIOBytes: Int
+    public let maxCoalescedMMIOChars: Int
+
+    public init(maxCoalescedRunIOBytes: Int = 300_000, maxCoalescedMMIOChars: Int = 65_536) {
+        self.maxCoalescedRunIOBytes = max(1024, maxCoalescedRunIOBytes)
+        self.maxCoalescedMMIOChars = max(256, maxCoalescedMMIOChars)
+    }
+
+    public func enqueue(_ event: MarsBackendEvent) {
+        var immediateWaiter: CheckedContinuation<MarsBackendEvent?, Never>? = nil
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        if let cont = waiter {
+            waiter = nil
+            immediateWaiter = cont
+            lock.unlock()
+            immediateWaiter?.resume(returning: event)
+            return
+        }
+
+        switch event {
+        case .runIO(let newText):
+            if let last = queue.last, case .runIO(let prevText) = last {
+                let merged = Self.appendKeepingUTF8Tail(prevText, newText, maxBytes: maxCoalescedRunIOBytes)
+                queue[queue.count - 1] = .runIO(merged)
+            } else {
+                let capped = Self.keepUTF8Tail(newText, maxBytes: maxCoalescedRunIOBytes)
+                queue.append(.runIO(capped))
+            }
+        case .clearRunIO:
+            while let last = queue.last, case .runIO = last {
+                queue.removeLast()
+            }
+            queue.append(.clearRunIO)
+        case .mmioDisplay(let newText, let clear):
+            if clear {
+                while let last = queue.last, case .mmioDisplay(_, false) = last {
+                    queue.removeLast()
+                }
+                queue.append(.mmioDisplay(text: newText, clear: true))
+            } else if let last = queue.last, case .mmioDisplay(let prevText, false) = last {
+                var merged = prevText + newText
+                if merged.count > maxCoalescedMMIOChars {
+                    merged = String(merged.suffix(maxCoalescedMMIOChars))
+                }
+                queue[queue.count - 1] = .mmioDisplay(text: merged, clear: false)
+            } else {
+                var capped = newText
+                if capped.count > maxCoalescedMMIOChars {
+                    capped = String(capped.suffix(maxCoalescedMMIOChars))
+                }
+                queue.append(.mmioDisplay(text: capped, clear: false))
+            }
+        case .stateTick(let st, let textSeg, let runId):
+            if textSeg == nil, let last = queue.last, case .stateTick(_, nil, _) = last {
+                queue[queue.count - 1] = .stateTick(st, textSegment: nil, runId: runId)
+            } else {
+                queue.append(event)
+            }
+        case .runProgress:
+            if let last = queue.last, case .runProgress = last {
+                queue[queue.count - 1] = event
+            } else {
+                queue.append(event)
+            }
+        default:
+            queue.append(event)
+        }
+        lock.unlock()
+    }
+
+    public func next() async -> MarsBackendEvent? {
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<MarsBackendEvent?, Never>) in
+                lock.lock()
+                if !queue.isEmpty {
+                    let item = queue.removeFirst()
+                    lock.unlock()
+                    cont.resume(returning: item)
+                    return
+                }
+                if finished || Task.isCancelled {
+                    lock.unlock()
+                    cont.resume(returning: nil)
+                    return
+                }
+                waiter = cont
+                lock.unlock()
+            }
+        } onCancel: {
+            lock.lock()
+            let cont = waiter
+            waiter = nil
+            lock.unlock()
+            cont?.resume(returning: nil)
+        }
+    }
+
+    public func finish(discardQueued: Bool = false) {
+        lock.lock()
+        finished = true
+        if discardQueued {
+            queue.removeAll(keepingCapacity: false)
+        }
+        let cont = waiter
+        waiter = nil
+        lock.unlock()
+        cont?.resume(returning: nil)
+    }
+
+    public func makeStream() -> AsyncStream<MarsBackendEvent> {
+        AsyncStream { [self] in
+            await self.next()
+        } onCancel: { [self] in
+            self.finish(discardQueued: true)
+        }
+    }
+
+    private static func keepUTF8Tail(_ text: String, maxBytes: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var idx = utf8.index(utf8.endIndex, offsetBy: -maxBytes)
+        // Advance to a valid Character boundary so we never split a grapheme/scalar
+        while idx < text.endIndex && idx.samePosition(in: text) == nil {
+            idx = utf8.index(after: idx)
+        }
+        return String(text[idx...])
+    }
+
+    private static func appendKeepingUTF8Tail(_ existing: String, _ addition: String, maxBytes: Int) -> String {
+        let addBytes = addition.utf8.count
+        if addBytes >= maxBytes {
+            return keepUTF8Tail(addition, maxBytes: maxBytes)
+        }
+        let total = existing.utf8.count + addBytes
+        if total <= maxBytes {
+            return existing + addition
+        }
+        let keepFromExisting = maxBytes - addBytes
+        return keepUTF8Tail(existing, maxBytes: keepFromExisting) + addition
+    }
+}
+
+/// Lock-protected RPC transport state allowing out-of-band stdin writes and
+/// immediate stdout RPC resolution without waiting on actor hops or UI event queues.
+private final class RPCTransportState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let writeLock = NSLock()
+
+    private var sessionId: UInt64 = 0
+    private var nextId: Int = 1
+    private var process: Process?
+    private var stdinHandle: FileHandle?
+    private var pendingRequests: [Int: CheckedContinuation<SendableJSON, Error>] = [:]
+    private var activeRelay: CoalescingEventRelay?
+
+    func beginSession(process: Process, stdinHandle: FileHandle, relay: CoalescingEventRelay) -> UInt64 {
+        lock.lock()
+        sessionId &+= 1
+        let sid = sessionId
+        self.process = process
+        self.stdinHandle = stdinHandle
+        self.activeRelay = relay
+        lock.unlock()
+        return sid
+    }
+
+    func currentSessionId() -> UInt64 {
+        lock.lock()
+        let sid = sessionId
+        lock.unlock()
+        return sid
+    }
+
+    func isActiveSession(_ sid: UInt64) -> Bool {
+        lock.lock()
+        let ok = (sid == sessionId)
+        lock.unlock()
+        return ok
+    }
+
+    func hasActiveSession() -> Bool {
+        lock.lock()
+        let active = (process != nil || activeRelay != nil)
+        lock.unlock()
+        return active
+    }
+
+    func relay(forSession sid: UInt64) -> CoalescingEventRelay? {
+        lock.lock()
+        let r = (sid == sessionId) ? activeRelay : nil
+        lock.unlock()
+        return r
+    }
+
+    func enqueueEvent(_ event: MarsBackendEvent, session sid: UInt64) {
+        if let relay = relay(forSession: sid) {
+            relay.enqueue(event)
+        }
+    }
+
+    func allocateAndRegister(
+        continuation: CheckedContinuation<SendableJSON, Error>
+    ) -> (reqId: Int, stdin: FileHandle)? {
+        lock.lock()
+        guard let stdin = stdinHandle, let proc = process, proc.isRunning else {
+            lock.unlock()
+            continuation.resume(throwing: MarsEngineError.notRunning)
+            return nil
+        }
+        if Task.isCancelled {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return nil
+        }
+        let reqId = nextId
+        nextId += 1
+        pendingRequests[reqId] = continuation
+        lock.unlock()
+        return (reqId, stdin)
+    }
+
+    func writeLine(_ data: Data, to handle: FileHandle) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        try handle.write(contentsOf: data)
+    }
+
+    func resolve(id: Int, session sid: UInt64, result: Result<SendableJSON, Error>) -> Bool {
+        lock.lock()
+        guard sid == sessionId, let cont = pendingRequests.removeValue(forKey: id) else {
+            lock.unlock()
+            return false
+        }
+        lock.unlock()
+        switch result {
+        case .success(let val):
+            cont.resume(returning: val)
+        case .failure(let err):
+            cont.resume(throwing: err)
+        }
+        return true
+    }
+
+    func failRequest(id: Int, error: Error) {
+        lock.lock()
+        let cont = pendingRequests.removeValue(forKey: id)
+        lock.unlock()
+        cont?.resume(throwing: error)
+    }
+
+    func takeAllForStop() -> (process: Process?, stdin: FileHandle?, relay: CoalescingEventRelay?, pending: [Int: CheckedContinuation<SendableJSON, Error>]) {
+        lock.lock()
+        sessionId &+= 1
+        let oldProc = process
+        let oldStdin = stdinHandle
+        let oldRelay = activeRelay
+        let oldPending = pendingRequests
+        process = nil
+        stdinHandle = nil
+        activeRelay = nil
+        pendingRequests.removeAll()
+        lock.unlock()
+        return (oldProc, oldStdin, oldRelay, oldPending)
+    }
+
+    func handleTermination(status: Int32, session sid: UInt64) -> Bool {
+        lock.lock()
+        guard sid == sessionId else {
+            lock.unlock()
+            return false
+        }
+        process = nil
+        stdinHandle = nil
+        let pending = pendingRequests
+        pendingRequests.removeAll()
+        let relay = activeRelay
+        activeRelay = nil
+        lock.unlock()
+
+        for (_, cont) in pending {
+            cont.resume(throwing: MarsEngineError.notRunning)
+        }
+        relay?.enqueue(.terminated(status: status))
+        relay?.finish(discardQueued: false)
+        return true
+    }
+}
+
 /// Thread-safe handle allowing synchronous cleanup from `applicationWillTerminate`.
 private final class ActiveProcessHandle: @unchecked Sendable {
     private let lock = NSLock()
@@ -142,14 +444,7 @@ private final class ActiveProcessHandle: @unchecked Sendable {
 
 /// Manages the real MARS 4.5 Java backend subprocess over private JSON-line stdio pipes.
 public actor MarsEngineClient {
-    private var process: Process?
-    private var stdinHandle: FileHandle?
-    private var nextId: Int = 1
-    private var sessionId: UInt64 = 0
-    private var pendingRequests: [Int: CheckedContinuation<SendableJSON, Error>] = [:]
-    private var eventContinuation: AsyncStream<MarsBackendEvent>.Continuation?
-    private var readTask: Task<Void, Never>?
-    private var stderrTask: Task<Void, Never>?
+    private let transport = RPCTransportState()
     private let activeHandle = ActiveProcessHandle()
     public private(set) var isUsingBundledRuntime: Bool = false
 
@@ -157,7 +452,7 @@ public actor MarsEngineClient {
 
     public func start() throws -> AsyncStream<MarsBackendEvent> {
         // Stop any prior running process cleanly before launching a new session
-        if process != nil || eventContinuation != nil {
+        if transport.hasActiveSession() {
             stopProcess()
         }
 
@@ -205,103 +500,67 @@ public actor MarsEngineClient {
         let writeFD = inPipe.fileHandleForWriting.fileDescriptor
         _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)
 
-        sessionId &+= 1
-        let mySession = sessionId
-
-        var capturedEventCont: AsyncStream<MarsBackendEvent>.Continuation!
-        let stream = AsyncStream<MarsBackendEvent> { continuation in
-            capturedEventCont = continuation
-        }
-        self.eventContinuation = capturedEventCont
+        let relay = CoalescingEventRelay()
+        let stream = relay.makeStream()
 
         try proc.run()
-        self.process = proc
-        self.stdinHandle = inPipe.fileHandleForWriting
-        self.activeHandle.set(pid: proc.processIdentifier, stdinFD: writeFD)
+        let mySession = transport.beginSession(
+            process: proc,
+            stdinHandle: inPipe.fileHandleForWriting,
+            relay: relay
+        )
+        let pid = proc.processIdentifier
+        self.activeHandle.set(pid: pid, stdinFD: writeFD)
 
-        // Background stdout/stderr JSON-line readers on dedicated GCD queues
-        // feeding FIFO AsyncStreams so Swift's cooperative pool is never blocked
-        // and event ordering is strictly preserved.
         let outHandle = outPipe.fileHandleForReading
         let errHandle = errPipe.fileHandleForReading
+        let transportRef = self.transport
+        let activeHandleRef = self.activeHandle
 
-        var lineCont: AsyncStream<Data>.Continuation!
-        let lineStream = AsyncStream<Data> { lineCont = $0 }
-        let capturedLineCont = lineCont!
-
-        var errCont: AsyncStream<String>.Continuation!
-        let errStream = AsyncStream<String> { errCont = $0 }
-        let capturedErrCont = errCont!
-
+        // Dedicated stderr reader queue
         DispatchQueue(label: "edu.mars.mips.engine.stderr", qos: .utility).async {
             var framer = NewlineByteFramer()
             while true {
                 let chunk = errHandle.availableData
                 if chunk.isEmpty { break }
                 for lineData in framer.append(chunk) {
-                    capturedErrCont.yield(String(decoding: lineData, as: UTF8.self) + "\n")
+                    let line = String(decoding: lineData, as: UTF8.self) + "\n"
+                    transportRef.enqueueEvent(.marsMessage(line), session: mySession)
                 }
             }
             if let trailing = framer.flushRemaining(), !trailing.isEmpty {
-                capturedErrCont.yield(String(decoding: trailing, as: UTF8.self) + "\n")
+                let line = String(decoding: trailing, as: UTF8.self) + "\n"
+                transportRef.enqueueEvent(.marsMessage(line), session: mySession)
             }
-            capturedErrCont.finish()
         }
 
+        // Dedicated serial stdout reader + JSON decoder + immediate RPC resolver.
+        // Parsing and RPC completion run here (off the actor and off @MainActor) so
+        // urgent RPCs like `stop` / `pause` resolve immediately even under heavy output.
         DispatchQueue(label: "edu.mars.mips.engine.stdout", qos: .userInitiated).async {
             var framer = NewlineByteFramer()
             while true {
                 let chunk = outHandle.availableData
                 if chunk.isEmpty { break }
-                for lineData in framer.append(chunk) {
-                    capturedLineCont.yield(lineData)
+                let lines = framer.append(chunk)
+                for lineData in lines {
+                    Self.processIncomingLineData(lineData, session: mySession, transport: transportRef)
                 }
             }
             if let trailing = framer.flushRemaining(), !trailing.isEmpty {
-                capturedLineCont.yield(trailing)
+                Self.processIncomingLineData(trailing, session: mySession, transport: transportRef)
             }
-            capturedLineCont.finish()
-        }
-
-        self.stderrTask = Task { [weak self] in
-            for await errLine in errStream {
-                await self?.handleStderrLine(errLine, session: mySession)
-            }
-        }
-
-        self.readTask = Task { [weak self] in
-            for await lineData in lineStream {
-                await self?.handleLineData(lineData, session: mySession)
-            }
-            let status: Int32 = await withCheckedContinuation { cont in
-                DispatchQueue.global(qos: .utility).async {
-                    proc.waitUntilExit()
-                    cont.resume(returning: proc.terminationStatus)
-                }
-            }
-            await self?.handleTermination(status: status, pid: proc.processIdentifier, session: mySession)
+            proc.waitUntilExit()
+            let status = proc.terminationStatus
+            activeHandleRef.clear(matchingPid: pid)
+            _ = transportRef.handleTermination(status: status, session: mySession)
         }
 
         return stream
     }
 
     public func stopProcess() {
-        sessionId &+= 1
-
-        let oldProc = process
-        let oldStdin = stdinHandle
-        let oldCont = eventContinuation
-        let oldPending = pendingRequests
-
-        process = nil
-        stdinHandle = nil
-        eventContinuation = nil
-        pendingRequests.removeAll()
-
-        readTask?.cancel()
-        readTask = nil
-        stderrTask?.cancel()
-        stderrTask = nil
+        let (oldProc, oldStdin, oldRelay, oldPending) = transport.takeAllForStop()
 
         if let oldProc {
             activeHandle.clear(matchingPid: oldProc.processIdentifier)
@@ -313,7 +572,7 @@ public actor MarsEngineClient {
         if let oldStdin {
             if oldProc?.isRunning == true {
                 let shutdownPayload = Data("{\"id\":0,\"method\":\"shutdown\",\"params\":{}}\n".utf8)
-                try? oldStdin.write(contentsOf: shutdownPayload)
+                try? transport.writeLine(shutdownPayload, to: oldStdin)
             }
             try? oldStdin.close()
         }
@@ -335,7 +594,7 @@ public actor MarsEngineClient {
         for (_, cont) in oldPending {
             cont.resume(throwing: MarsEngineError.notRunning)
         }
-        oldCont?.finish()
+        oldRelay?.finish(discardQueued: true)
     }
 
     /// Synchronous shutdown entry point safe to invoke directly from `applicationWillTerminate`.
@@ -362,97 +621,67 @@ public actor MarsEngineClient {
         _ = Darwin.waitpid(pid, &status, WNOHANG)
     }
 
-    public func call(_ method: String, params: SendableJSON = SendableJSON()) async throws -> SendableJSON {
-        guard let stdinHandle, let proc = process, proc.isRunning else {
-            throw MarsEngineError.notRunning
-        }
-        let reqId = nextId
-        nextId += 1
-        let payload: [String: Any] = [
-            "id": reqId,
-            "method": method,
-            "params": params.dict
-        ]
-        guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
-            throw MarsEngineError.encodingError
-        }
-        var lineData = jsonData
-        lineData.append(0x0A)
+    /// Out-of-band RPC call: writes to stdin and registers its continuation without
+    /// waiting on actor serialization or UI event draining.
+    nonisolated public func call(_ method: String, params: SendableJSON = SendableJSON()) async throws -> SendableJSON {
+        let transportRef = self.transport
+        let idBox = RequestIdBox()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
+                guard let (reqId, stdinHandle) = transportRef.allocateAndRegister(continuation: continuation) else {
                     return
                 }
-                pendingRequests[reqId] = continuation
+                idBox.set(reqId)
+                let payload: [String: Any] = [
+                    "id": reqId,
+                    "method": method,
+                    "params": params.dict
+                ]
+                guard let jsonData = try? JSONSerialization.data(withJSONObject: payload, options: []) else {
+                    transportRef.failRequest(id: reqId, error: MarsEngineError.encodingError)
+                    return
+                }
+                var lineData = jsonData
+                lineData.append(0x0A)
                 do {
-                    try stdinHandle.write(contentsOf: lineData)
+                    try transportRef.writeLine(lineData, to: stdinHandle)
                 } catch {
-                    pendingRequests.removeValue(forKey: reqId)
-                    continuation.resume(throwing: error)
+                    transportRef.failRequest(id: reqId, error: error)
                 }
             }
         } onCancel: {
-            Task { await self.cancelPendingRequest(id: reqId) }
+            if let rid = idBox.get() {
+                transportRef.failRequest(id: rid, error: CancellationError())
+            }
         }
     }
 
-    private func cancelPendingRequest(id: Int) {
-        if let cont = pendingRequests.removeValue(forKey: id) {
-            cont.resume(throwing: CancellationError())
-        }
-    }
-
-    private func emitEvent(_ event: MarsBackendEvent) {
-        eventContinuation?.yield(event)
-    }
-
-    private func handleStderrLine(_ line: String, session: UInt64) {
-        guard session == self.sessionId else { return }
-        emitEvent(.marsMessage(line))
-    }
-
-    private func handleTermination(status: Int32, pid: Int32, session: UInt64) {
-        guard session == self.sessionId else { return }
-        activeHandle.clear(matchingPid: pid)
-        process = nil
-        stdinHandle = nil
-        let pending = pendingRequests
-        pendingRequests.removeAll()
-        for (_, cont) in pending {
-            cont.resume(throwing: MarsEngineError.notRunning)
-        }
-        eventContinuation?.yield(.terminated(status: status))
-        eventContinuation?.finish()
-        eventContinuation = nil
-    }
-
-    private func handleLineData(_ data: Data, session: UInt64) {
-        guard session == self.sessionId else { return }
+    private static func processIncomingLineData(_ data: Data, session: UInt64, transport: RPCTransportState) {
+        guard transport.isActiveSession(session) else { return }
         let obj: [String: Any]
         do {
             guard let parsed = try JSONSerialization.jsonObject(with: data, options: []) as? [String: Any] else {
                 let rawPreview = String(decoding: data.prefix(200), as: UTF8.self)
-                emitEvent(.marsMessage("[MARS Engine] Non-object JSON message from backend: \(rawPreview)\n"))
+                transport.enqueueEvent(.marsMessage("[MARS Engine] Non-object JSON message from backend: \(rawPreview)\n"), session: session)
                 return
             }
             obj = parsed
         } catch {
             let rawPreview = String(decoding: data.prefix(200), as: UTF8.self)
-            emitEvent(.marsMessage("[MARS Engine] Failed to decode backend JSON (\(error.localizedDescription)): \(rawPreview)\n"))
+            transport.enqueueEvent(.marsMessage("[MARS Engine] Failed to decode backend JSON (\(error.localizedDescription)): \(rawPreview)\n"), session: session)
             return
         }
 
-        // Response to a pending RPC request
-        if let id = obj["id"] as? Int, let cont = pendingRequests.removeValue(forKey: id) {
+        // Response to a pending RPC request — resolves immediately!
+        if let id = obj["id"] as? Int {
             let ok = (obj["ok"] as? Bool) ?? false
             if ok {
                 let res = (obj["result"] as? [String: Any]) ?? [:]
-                cont.resume(returning: SendableJSON(res))
+                _ = transport.resolve(id: id, session: session, result: .success(SendableJSON(res)))
             } else {
                 let msg = (obj["error"] as? String) ?? "MARS backend error"
-                cont.resume(throwing: MarsEngineError.rpcFailure(msg))
+                _ = transport.resolve(id: id, session: session, result: .failure(MarsEngineError.rpcFailure(msg)))
             }
             return
         }
@@ -461,18 +690,23 @@ public actor MarsEngineClient {
         guard let evName = obj["event"] as? String else { return }
         switch evName {
         case "ready":
-            emitEvent(.ready(version: (obj["version"] as? String) ?? "4.5"))
+            transport.enqueueEvent(.ready(version: (obj["version"] as? String) ?? "4.5"), session: session)
         case "run_io":
-            emitEvent(.runIO((obj["text"] as? String) ?? ""))
+            transport.enqueueEvent(.runIO((obj["text"] as? String) ?? ""), session: session)
         case "clear_run_io":
-            emitEvent(.clearRunIO)
+            transport.enqueueEvent(.clearRunIO, session: session)
         case "mars_message":
-            emitEvent(.marsMessage((obj["text"] as? String) ?? ""))
+            transport.enqueueEvent(.marsMessage((obj["text"] as? String) ?? ""), session: session)
         case "state_tick":
             if let stDict = obj["state"] as? [String: Any] {
                 let textSeg = (obj["textSegment"] as? [[String: Any]]).map(Self.parseTextSegment)
-                emitEvent(.stateTick(Self.parseState(stDict), textSegment: textSeg))
+                let runId = obj["runId"] as? Int
+                transport.enqueueEvent(.stateTick(Self.parseState(stDict), textSegment: textSeg, runId: runId), session: session)
             }
+        case "run_progress":
+            let total = (obj["totalInstructions"] as? Int) ?? 0
+            let runId = obj["runId"] as? Int
+            transport.enqueueEvent(.runProgress(totalInstructions: total, runId: runId), session: session)
         case "run_finished":
             let done = (obj["done"] as? Bool) ?? false
             let reason = (obj["reason"] as? String) ?? "NORMAL_TERMINATION"
@@ -481,7 +715,7 @@ public actor MarsEngineClient {
             let textSeg = (obj["textSegment"] as? [[String: Any]]).map(Self.parseTextSegment)
             let exitCode = obj["exitCode"] as? Int
             let runId = obj["runId"] as? Int
-            emitEvent(.runFinished(
+            transport.enqueueEvent(.runFinished(
                 done: done,
                 reason: reason,
                 errorMessage: errMsg,
@@ -489,7 +723,7 @@ public actor MarsEngineClient {
                 textSegment: textSeg,
                 exitCode: exitCode,
                 runId: runId
-            ))
+            ), session: session)
         case "input_request":
             let req = PendingInputRequest(
                 requestId: (obj["requestId"] as? Int) ?? 0,
@@ -498,7 +732,7 @@ public actor MarsEngineClient {
                 maxLength: (obj["maxLength"] as? Int) ?? -1,
                 popup: (obj["popup"] as? Bool) ?? false
             )
-            emitEvent(.inputRequest(req))
+            transport.enqueueEvent(.inputRequest(req), session: session)
         case "dialog_request":
             let req = PendingDialogRequest(
                 requestId: (obj["requestId"] as? Int) ?? 0,
@@ -507,11 +741,18 @@ public actor MarsEngineClient {
                 message: (obj["message"] as? String) ?? "",
                 messageType: (obj["messageType"] as? Int) ?? 1
             )
-            emitEvent(.dialogRequest(req))
+            transport.enqueueEvent(.dialogRequest(req), session: session)
         case "mmio_display":
-            let ch = (obj["charCode"] as? Int) ?? 0
             let clr = (obj["clear"] as? Bool) ?? false
-            emitEvent(.mmioDisplay(charCode: ch, clear: clr))
+            let text: String
+            if let t = obj["text"] as? String {
+                text = t
+            } else if !clr, let ch = obj["charCode"] as? Int, let scalar = UnicodeScalar(ch) {
+                text = String(Character(scalar))
+            } else {
+                text = ""
+            }
+            transport.enqueueEvent(.mmioDisplay(text: text, clear: clr), session: session)
         default:
             break
         }
@@ -775,5 +1016,23 @@ public actor MarsEngineClient {
         if let mm = d["currentMemoryConfig"] as? [String: Any] { st.memoryMap = parseMemoryMap(mm) }
         if let tel = d["telemetry"] as? [String: Any] { st.telemetry = parseTelemetry(tel) }
         return st
+    }
+}
+
+private final class RequestIdBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: Int? = nil
+
+    func set(_ value: Int) {
+        lock.lock()
+        id = value
+        lock.unlock()
+    }
+
+    func get() -> Int? {
+        lock.lock()
+        let v = id
+        lock.unlock()
+        return v
     }
 }

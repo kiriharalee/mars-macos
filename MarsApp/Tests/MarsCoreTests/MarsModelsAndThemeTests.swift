@@ -461,4 +461,152 @@ struct MarsModelsAndThemeTests {
             #expect(tracker.remainingShows(for: tip) == 3)
         }
     }
+
+    // MARK: - CoalescingEventRelay & Infinite-Loop Stop Resilience
+
+    @Test("CoalescingEventRelay merges runIO bursts, caps UTF-8 tail safely, drops pre-clear output, and preserves runFinished order")
+    func coalescingEventRelayTests() async {
+        let relay = CoalescingEventRelay(maxCoalescedRunIOBytes: 1024, maxCoalescedMMIOChars: 256)
+
+        // 1. Consecutive runIO events coalesce into a single event, and clearRunIO drops preceding runIO
+        relay.enqueue(.runIO("stale-1"))
+        relay.enqueue(.runIO("stale-2"))
+        relay.enqueue(.clearRunIO)
+        relay.enqueue(.runIO("hello "))
+        relay.enqueue(.runIO("world"))
+
+        // 2. Oversized multi-byte runIO burst caps cleanly at UTF-8 character boundary
+        let emojiChunk = String(repeating: "🚀", count: 400) // 1600 UTF-8 bytes > 1024 cap
+        relay.enqueue(.runIO(emojiChunk))
+
+        // 3. Consecutive runProgress and mmioDisplay coalesce in-place
+        relay.enqueue(.runProgress(totalInstructions: 100, runId: 1))
+        relay.enqueue(.runProgress(totalInstructions: 999, runId: 1))
+        relay.enqueue(.mmioDisplay(text: "A", clear: false))
+        relay.enqueue(.mmioDisplay(text: "BC", clear: false))
+
+        // 4. Lifecycle event arrives strictly after coalesced output
+        relay.enqueue(.runFinished(
+            done: false,
+            reason: "STOPPED",
+            errorMessage: nil,
+            state: ExecutionStateSnapshot(),
+            textSegment: nil,
+            exitCode: 0,
+            runId: 1
+        ))
+        relay.finish(discardQueued: false)
+
+        var received: [MarsBackendEvent] = []
+        for await ev in relay.makeStream() {
+            received.append(ev)
+        }
+
+        #expect(received.count == 5)
+        if case .clearRunIO = received[0] {} else { Issue.record("Expected .clearRunIO first") }
+        if case .runIO(let text) = received[1] {
+            #expect(text.utf8.count <= 1024)
+            #expect(text.hasSuffix("🚀"))
+        } else {
+            Issue.record("Expected coalesced .runIO second")
+        }
+        if case .runProgress(let total, let rid) = received[2] {
+            #expect(total == 999)
+            #expect(rid == 1)
+        } else {
+            Issue.record("Expected coalesced .runProgress third")
+        }
+        if case .mmioDisplay(let text, let clear) = received[3] {
+            #expect(text == "ABC" && clear == false)
+        } else {
+            Issue.record("Expected coalesced .mmioDisplay fourth")
+        }
+        if case .runFinished(_, let reason, _, _, _, _, let rid) = received[4] {
+            #expect(reason == "STOPPED" && rid == 1)
+        } else {
+            Issue.record("Expected .runFinished fifth")
+        }
+    }
+
+    @Test("MarsEngineClient stops an infinite print loop promptly without head-of-line blocking")
+    func engineClientStopsInfinitePrintLoopTests() async throws {
+        guard let _ = try? MarsEngineClient.locateBackendJar(),
+              let _ = try? MarsEngineClient.locateJavaBinary() else {
+            return
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarsStopLoopTest_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let asmURL = dir.appendingPathComponent("infinite_print.asm")
+        let asmCode = """
+        .data
+        msg1: .asciiz "Number: "
+        .text
+        main:
+            addi $t0, $zero, 10
+        fact1:
+            li $v0, 4
+            la $a0, msg1
+            syscall
+            li $v0, 1
+            move $a0, $t0
+            syscall
+            li $t1, 1
+            sub $t0, $t0, $t1
+            j fact1
+        """
+        try asmCode.write(to: asmURL, atomically: true, encoding: .utf8)
+
+        let client = MarsEngineClient()
+        let stream = try await client.start()
+        defer { Task { await client.stopProcess() } }
+
+        var iterator = stream.makeAsyncIterator()
+        // Wait for ready event
+        var sawReady = false
+        while let ev = await iterator.next() {
+            if case .ready = ev {
+                sawReady = true
+                break
+            }
+        }
+        #expect(sawReady)
+
+        let asmRes = try await client.call("assemble", params: SendableJSON(["filePath": asmURL.path]))
+        #expect((asmRes["success"] as? Bool) == true)
+
+        let runRes = try await client.call("run", params: SendableJSON(["speed": 40.0]))
+        #expect((runRes["started"] as? Bool) == true)
+
+        // Let the infinite print loop flood for 0.45s WITHOUT draining the event stream
+        try await Task.sleep(nanoseconds: 450_000_000)
+
+        let t0 = Date()
+        let stopRes = try await client.call("stop")
+        #expect((stopRes["stopped"] as? Bool) == true)
+        #expect((stopRes["wasRunning"] as? Bool) == true)
+
+        var sawStopped = false
+        var finalInst = 0
+        while let ev = await iterator.next() {
+            if case .runFinished(let done, let reason, let errMsg, let state, _, _, _) = ev {
+                #expect(done == false)
+                #expect(reason == "STOPPED")
+                #expect(errMsg == nil)
+                #expect(state.running == false)
+                finalInst = state.telemetry.totalInstructions
+                sawStopped = true
+                break
+            }
+        }
+        let elapsed = Date().timeIntervalSince(t0)
+        #expect(sawStopped)
+        #expect(finalInst > 100)
+        #expect(elapsed < 2.0, "Stop took too long: \(elapsed)s")
+
+        await client.stopProcess()
+    }
 }

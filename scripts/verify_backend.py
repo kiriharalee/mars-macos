@@ -667,12 +667,162 @@ main:
     os.unlink(bad_after_path)
     print("[PASS] SyscallPrintString batching, syscall 60 clear_run_io, exitCode & CLIFF_TERMINATION")
 
+    # 16. Infinite print loop Stop responsiveness & run_io coalescing, idle stop/pause state reconciliation,
+    #     SyscallSleep step Stop, Pause->Stop while awaiting stdin, and MMIO display flood Stop
+    flood_path = write_asm("""
+.data
+msg1: .asciiz "Number: "
+.text
+main:
+    addi $t0, $zero, 10
+fact1:
+    li $v0, 4
+    la $a0, msg1
+    syscall
+    li $v0, 1
+    move $a0, $t0
+    syscall
+    li $t1, 1
+    sub $t0, $t0, $t1
+    j fact1
+""")
+    asm_flood, _ = call("assemble", {"filePath": flood_path})
+    assert asm_flood["success"] is True
+    call("run", {"speed": 40.0})
+    time.sleep(0.55)
+    t_stop = time.time()
+    stop_res, stop_evs = call("stop")
+    assert stop_res["stopped"] is True
+    assert stop_res["wasRunning"] is True
+    fin_flood = next((e for e in stop_evs if e.get("event") == "run_finished"), None)
+    run_io_ev_count = sum(1 for e in stop_evs if e.get("event") == "run_io")
+    progress_ev_count = sum(1 for e in stop_evs if e.get("event") == "run_progress")
+    while fin_flood is None:
+        ev = read_msg()
+        if ev.get("event") == "run_io":
+            run_io_ev_count += 1
+        elif ev.get("event") == "run_progress":
+            progress_ev_count += 1
+        elif ev.get("event") == "run_finished":
+            fin_flood = ev
+    stop_dt = time.time() - t_stop
+    assert stop_dt < 1.5, f"Stop during infinite print loop took too long: {stop_dt:.3f}s"
+    assert fin_flood["reason"] == "STOPPED", f"Expected STOPPED, got {fin_flood}"
+    assert fin_flood["done"] is False
+    assert fin_flood["errorMessage"] is None
+    assert fin_flood["state"]["running"] is False
+    assert fin_flood["state"]["telemetry"]["totalInstructions"] > 1000
+    assert run_io_ev_count < 1000, f"Expected coalesced run_io events (<1000), got {run_io_ev_count}"
+    assert progress_ev_count >= 1, f"Expected at least 1 run_progress tick during 0.55s max-speed run"
+    os.unlink(flood_path)
+
+    # Idle stop & pause return wasRunning=False + reconciled state
+    idle_stop, _ = call("stop")
+    assert idle_stop["wasRunning"] is False and idle_stop["state"]["running"] is False
+    idle_pause, _ = call("pause")
+    assert idle_pause["wasRunning"] is False and idle_pause["state"]["running"] is False
+
+    # Step onto blocking SyscallSleep (30s) then Stop immediately
+    sleep_path = write_asm("""
+.text
+main:
+    li $v0, 32
+    li $a0, 30000
+    syscall
+    li $v0, 10
+    syscall
+""")
+    asm_slp, _ = call("assemble", {"filePath": sleep_path})
+    assert asm_slp["success"] is True
+    call("step", {"count": 1})  # li $v0, 32
+    call("step", {"count": 1})  # li $a0, 30000
+    req_counter += 1
+    slp_rid = req_counter
+    proc.stdin.write(json.dumps({"id": slp_rid, "method": "step", "params": {"count": 1}}) + "\n")
+    proc.stdin.flush()
+    time.sleep(0.08)
+    t_slp_stop = time.time()
+    req_counter += 1
+    proc.stdin.write(json.dumps({"id": req_counter, "method": "stop", "params": {}}) + "\n")
+    proc.stdin.flush()
+    slp_resp = None
+    while slp_resp is None:
+        m = read_msg()
+        if m.get("id") == slp_rid:
+            assert m["ok"], f"Sleep step failed: {m}"
+            slp_resp = m["result"]
+    assert time.time() - t_slp_stop < 1.5, "Stop during stepped SyscallSleep timed out!"
+    assert slp_resp["reason"] == "STOPPED"
+    assert slp_resp["done"] is False
+    os.unlink(sleep_path)
+
+    # Pause followed by Stop while blocked on SyscallReadInt (5)
+    pstop_path = write_asm("""
+.text
+main:
+    li $v0, 5
+    syscall
+    li $v0, 10
+    syscall
+""")
+    asm_ps, _ = call("assemble", {"filePath": pstop_path})
+    assert asm_ps["success"] is True
+    call("run", {"speed": 40.0})
+    while True:
+        ev = read_msg()
+        if ev.get("event") == "input_request":
+            break
+    # Pause first (must not crash or corrupt input wait), then Stop (must abort cleanly)
+    call("pause")
+    time.sleep(0.03)
+    _, ps_evs = call("stop")
+    fin_ps = next((e for e in ps_evs if e.get("event") == "run_finished"), None)
+    while fin_ps is None:
+        ev = read_msg()
+        if ev.get("event") == "run_finished":
+            fin_ps = ev
+    assert fin_ps["reason"] == "STOPPED", f"Expected STOPPED after Pause->Stop on stdin, got {fin_ps}"
+    assert fin_ps["errorMessage"] is None
+    os.unlink(pstop_path)
+
+    # MMIO Display flood Stop responsiveness
+    mmio_flood_path = write_asm("""
+.text
+main:
+    li $t0, 0xFFFF000C
+    li $t1, 65
+loop:
+    sw $t1, 0($t0)
+    j loop
+""")
+    call("configure_tools", {"mmioDisplayEnabled": True})
+    asm_mf, _ = call("assemble", {"filePath": mmio_flood_path})
+    assert asm_mf["success"] is True
+    call("run", {"speed": 40.0})
+    time.sleep(0.2)
+    t_mf = time.time()
+    _, mf_evs = call("stop")
+    fin_mf = next((e for e in mf_evs if e.get("event") == "run_finished"), None)
+    mmio_ev_count = sum(1 for e in mf_evs if e.get("event") == "mmio_display")
+    while fin_mf is None:
+        ev = read_msg()
+        if ev.get("event") == "mmio_display":
+            mmio_ev_count += 1
+        elif ev.get("event") == "run_finished":
+            fin_mf = ev
+    assert time.time() - t_mf < 1.5
+    assert fin_mf["reason"] == "STOPPED"
+    assert mmio_ev_count < 500, f"Expected coalesced mmio_display events (<500), got {mmio_ev_count}"
+    call("configure_tools", {"mmioDisplayEnabled": False})
+    os.unlink(mmio_flood_path)
+    print("[PASS] Infinite print loop Stop, run_progress, idle reconciliation, SyscallSleep step Stop, Pause->Stop stdin & MMIO flood Stop")
+
     call("shutdown")
     proc.wait(timeout=5)
     stderr_out = proc.stderr.read().strip()
     assert stderr_out == "", f"Unexpected stderr output from Java backend:\n{stderr_out}"
     print("[PASS] Zero stderr warnings/errors from JVM")
-    print("\nALL 15 MARS BACKEND TEST SUITES PASSED!")
+    print("\nALL 16 MARS BACKEND TEST SUITES PASSED!")
 except Exception:
     proc.terminate()
     raise

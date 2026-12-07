@@ -21,6 +21,7 @@ MARS for macOS combines 100% compatibility with the official **MARS 4.5** MIPS e
   - Multi-tab editing with a project folder sidebar browser
   - Debounced **Auto-Save** toggle (toolbar/tab-bar pill, `File → Auto-Save`, or Settings)
   - Live MIPS syntax highlighting with pixel-aligned line numbers and diagnostic gutter
+  - 1-click **Format** button (`Edit → Format Code` / `⇧⌘F`, or editor right-click menu) to align `.data` columns, `.eqv` constants, instruction opcodes, inline comments, indentation, and logical blank-line spacing without changing actual code (full `⌘Z` undo)
   - Auto-indent, Find & Replace (`⌘F` / `⌘G` / `⇧⌘G`), Go to Line (`⌘L`), starter templates (`⇧⌘N`), and Print (`⌘P`)
 
 ---
@@ -126,6 +127,8 @@ Dynamically discovers and launches classic Java `MarsTool` extensions (**MIPS X-
 | Close Active Tab | `⌥⌘W` |
 | Dump Memory | `⌘D` |
 | Print | `⌘P` |
+| Toggle Comment / Indent / Outdent | `⌘/` / `⌘]` / `⌘[` |
+| Format Code | `⇧⌘F` |
 | Find & Replace | `⌘F` |
 | Find Next / Previous | `⌘G` / `⇧⌘G` |
 | Go to Line | `⌘L` |

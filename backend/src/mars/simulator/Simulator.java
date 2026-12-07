@@ -125,39 +125,42 @@ public class Simulator extends Observable {
         // Condition should only be true if run from command-line/bridge instead of Swing GUI.
         // If so, wait until execution thread is finished.
         if (actor == null) {
-            thread.get(); // join worker thread
-            thread.awaitConstructDone(); // ensure construct() finished even if interrupt() cleared SwingWorker's threadVar
-            ProcessingException pe = thread.pe;
-            RuntimeException re = thread.runtimeException;
-            boolean done = thread.done;
-            this.lastReturnReason = thread.constructReturnReason;
-            if (done) {
-                SystemIO.resetFiles(); // close any files opened in MIPS program
-            }
-            synchronized (simThreadLock) {
-                if (this.simulatorThread == thread) {
-                    this.simulatorThread = null;
+            try {
+                thread.get(); // join worker thread
+                thread.awaitConstructDone(); // ensure construct() finished even if interrupt() cleared SwingWorker's threadVar
+                ProcessingException pe = thread.pe;
+                RuntimeException re = thread.runtimeException;
+                boolean done = thread.done;
+                this.lastReturnReason = thread.constructReturnReason;
+                if (done) {
+                    SystemIO.resetFiles(); // close any files opened in MIPS program
+                }
+                if (re != null) {
+                    throw re;
+                }
+                if (pe != null) {
+                    throw pe;
+                }
+                return done;
+            } finally {
+                synchronized (simThreadLock) {
+                    if (this.simulatorThread == thread) {
+                        this.simulatorThread = null;
+                    }
                 }
             }
-            if (re != null) {
-                throw re;
-            }
-            if (pe != null) {
-                throw pe;
-            }
-            return done;
         }
         return true;
     }
 
     /**
      * Signal the execution thread to stop/pause gracefully and interrupt blocked sleeps.
+     * Safe to invoke multiple times (e.g. Pause followed by Stop while blocked on I/O).
      */
     public void stopExecution(AbstractAction actor) {
         SimThread t;
         synchronized (simThreadLock) {
             t = this.simulatorThread;
-            this.simulatorThread = null;
             if (t == null) {
                 this.pendingStop = true;
             }
@@ -167,7 +170,7 @@ public class Simulator extends Observable {
             for (StopListener l : stopListeners) {
                 l.stopped(this);
             }
-            t.interrupt();
+            t.interruptWorker();
         }
     }
 
@@ -208,6 +211,7 @@ public class Simulator extends Observable {
         private volatile AbstractAction stopper;
         private AbstractAction starter;
         private volatile int constructReturnReason;
+        private volatile Thread workerThread;
         private final CountDownLatch constructDone = new CountDownLatch(1);
 
         SimThread(MIPSprogram p, int pc, int maxSteps, int[] breakPoints, AbstractAction starter) {
@@ -229,6 +233,14 @@ public class Simulator extends Observable {
             stopper = actor;
         }
 
+        public void interruptWorker() {
+            super.interrupt();
+            Thread wt = this.workerThread;
+            if (wt != null) {
+                wt.interrupt();
+            }
+        }
+
         void awaitConstructDone() {
             boolean interrupted = false;
             while (true) {
@@ -245,9 +257,11 @@ public class Simulator extends Observable {
         }
 
         public Object construct() {
+            this.workerThread = Thread.currentThread();
             try {
                 return runSimulation();
             } finally {
+                this.workerThread = null;
                 Simulator.this.lastReturnReason = this.constructReturnReason;
                 constructDone.countDown();
             }

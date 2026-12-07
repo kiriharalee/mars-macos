@@ -1,6 +1,7 @@
 package mars.mips.instructions.syscalls;
 
 import mars.*;
+import mars.bridge.BridgeIO;
 import mars.mips.hardware.*;
 import mars.util.*;
 
@@ -24,6 +25,9 @@ public class SyscallPrintString extends AbstractSyscall {
             while (b != 0) {
                 sb.append((char) b);
                 if (sb.length() >= FLUSH_THRESHOLD) {
+                    if (BridgeIO.isStopRequested()) {
+                        throw new BridgeIO.StoppedException();
+                    }
                     SystemIO.printString(sb.toString());
                     sb.setLength(0);
                 }

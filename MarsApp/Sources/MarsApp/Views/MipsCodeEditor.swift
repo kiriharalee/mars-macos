@@ -368,6 +368,7 @@ public struct MipsEditorPaneView: View {
                             findForward: workspace.findDirectionForward,
                             replaceTriggerToken: workspace.replaceTriggerToken,
                             replaceAllTriggerToken: workspace.replaceAllTriggerToken,
+                            formatTriggerToken: workspace.formatTriggerToken,
                             pendingQuickFix: workspace.pendingQuickFix,
                             instructions: workspace.settings.extendedAssembler ? workspace.allInstructions : workspace.basicInstructions,
                             directives: workspace.directives,
@@ -385,6 +386,15 @@ public struct MipsEditorPaneView: View {
                                 if findMatchCount != total {
                                     findMatchCount = total
                                 }
+                            },
+                            onRequestFormat: {
+                                workspace.requestFormatActiveDocument()
+                            },
+                            onFormatRemapBreakpoints: { formatResult, undoManager in
+                                workspace.remapSourceBreakpoints(for: doc, using: formatResult, undoManager: undoManager)
+                            },
+                            onFormatCompleted: { didChange in
+                                workspace.recordFormatFeedback(didChange: didChange)
                             }
                         )
 
@@ -626,7 +636,45 @@ public struct MipsEditorPaneView: View {
     }
 
     private func tabBarModeControls(compact: Bool) -> some View {
-        HStack(spacing: 6) {
+        let canFormat = workspace.activeDocument != nil && !workspace.executionState.running
+
+        return HStack(spacing: 6) {
+            Button {
+                workspace.requestFormatActiveDocument()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: workspace.recentlyFormatted ? "checkmark" : "wand.and.stars")
+                    if !compact {
+                        Text("Format")
+                            .lineLimit(1)
+                    }
+                }
+                .font(workspace.uiFont(10.5, weight: .semibold))
+                .padding(.horizontal, compact ? 6 : 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(workspace.recentlyFormatted ? Color.green.opacity(0.18) : Color.white.opacity(0.08))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            workspace.recentlyFormatted ? Color.green.opacity(0.35) : Color.white.opacity(0.10),
+                            lineWidth: 0.75
+                        )
+                )
+                .foregroundStyle(workspace.recentlyFormatted ? Color.green : Color.primary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canFormat)
+            .opacity(canFormat ? 1 : 0.45)
+            .accessibilityLabel("Format MIPS Code")
+            .help("Format & align MIPS code for readability without changing instructions (⇧⌘F)")
+
+            Divider()
+                .frame(height: 12)
+                .opacity(0.6)
+
             Button {
                 workspace.settings.suggestionMode = (workspace.settings.suggestionMode == .smart) ? .original : .smart
                 workspace.syncBackendSettings()
@@ -1191,6 +1239,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
     let findForward: Bool
     let replaceTriggerToken: Int
     let replaceAllTriggerToken: Int
+    let formatTriggerToken: Int
     let pendingQuickFix: PendingQuickFixRequest?
     let instructions: [InstructionDoc]
     let directives: [DirectiveDoc]
@@ -1198,6 +1247,9 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
     let onUserEdited: () -> Void
     let onToggleBreakpoint: (Int) -> Void
     let onFindMatchesChanged: (Int, Int) -> Void
+    let onRequestFormat: () -> Void
+    let onFormatRemapBreakpoints: (MipsFormatResult, UndoManager?) -> Void
+    let onFormatCompleted: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1309,6 +1361,14 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             coord.lastReplaceAllToken = replaceAllTriggerToken
             coord.performReplaceAll()
         }
+        if coord.lastFormatToken != formatTriggerToken {
+            coord.lastFormatToken = formatTriggerToken
+            let targetDocId = document.id
+            DispatchQueue.main.async {
+                guard coord.activeDocumentId == targetDocId else { return }
+                coord.performFormatDocument()
+            }
+        }
     }
 
     static func dismantleNSView(_ hostView: MipsEditorHostView, coordinator: Coordinator) {
@@ -1328,6 +1388,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
         var lastFindToken: Int = 0
         var lastReplaceToken: Int = 0
         var lastReplaceAllToken: Int = 0
+        var lastFormatToken: Int = 0
         var lastHandledQuickFixToken: Int = 0
         var lastSearchQueryKey: String = ""
 
@@ -1348,6 +1409,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
             self.lastFindToken = parent.findTriggerToken
             self.lastReplaceToken = parent.replaceTriggerToken
             self.lastReplaceAllToken = parent.replaceAllTriggerToken
+            self.lastFormatToken = parent.formatTriggerToken
             self.lastHandledQuickFixToken = parent.pendingQuickFix?.token ?? 0
             super.init()
         }
@@ -1375,6 +1437,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                     session.textView.completionController = nil
                 }
                 session.rulerView.onToggleBreakpoint = nil
+                session.textView.onRequestFormat = nil
                 session.textView.suspendCursorAnimations()
             }
             parent.completionController.onAcceptItem = nil
@@ -1393,6 +1456,7 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 if prev.textView.textStorage?.delegate === self { prev.textView.textStorage?.delegate = nil }
                 prev.textView.completionController = nil
                 prev.rulerView.onToggleBreakpoint = nil
+                prev.textView.onRequestFormat = nil
                 prev.textView.suspendCursorAnimations()
             }
 
@@ -1412,6 +1476,9 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 if self.parent.completionController.isVisible {
                     self.parent.completionController.dismiss(forPrefix: nil)
                 }
+            }
+            tv.onRequestFormat = { [weak self] in
+                self?.parent.onRequestFormat()
             }
             ruler.onToggleBreakpoint = { [weak self] line in
                 self?.parent.onToggleBreakpoint(line)
@@ -1955,6 +2022,143 @@ struct MipsTextViewRepresentable: NSViewRepresentable {
                 }
                 tv.refreshCursorTarget(immediate: true)
             }
+        }
+
+        // MARK: - Undo-Safe MIPS Code Formatting
+
+        func performFormatDocument() {
+            guard let tv = textView, tv.isEditable, parent.isEditorActive else { return }
+            let original = tv.string
+            let options = MipsFormatOptions(indentWidth: parent.settings.editorTabSize)
+            let result = MipsFormatter.formatWithMetadata(original, options: options)
+
+            guard result.didChange else {
+                parent.onFormatCompleted(false)
+                return
+            }
+
+            if parent.completionController.isVisible || !parent.completionController.items.isEmpty {
+                parent.completionController.dismiss(forPrefix: nil)
+            }
+
+            let origNS = original as NSString
+            let oldSel = tv.selectedRange()
+            let oldCaretLoc = max(0, min(oldSel.location, origNS.length))
+            let origLine = tv.lineNumber(forUTF16Offset: oldCaretLoc)
+            let origLineStart = tv.lineStartUTF16Offset(forLine: origLine)
+            let origLineRange: NSRange = origNS.length > 0
+                ? origNS.lineRange(for: NSRange(location: min(origLineStart, origNS.length - 1), length: 0))
+                : NSRange(location: 0, length: 0)
+            var origLineEnd = NSMaxRange(origLineRange)
+            while origLineEnd > origLineRange.location {
+                let ch = origNS.character(at: origLineEnd - 1)
+                if ch == 10 || ch == 13 { origLineEnd -= 1 } else { break }
+            }
+            let prefixBeforeCaretLen = max(0, min(oldCaretLoc - origLineRange.location, origLineEnd - origLineRange.location))
+            let prefixBeforeCaret = prefixBeforeCaretLen > 0
+                ? origNS.substring(with: NSRange(location: origLineRange.location, length: prefixBeforeCaretLen))
+                : ""
+            let wasAtEndOfLine = (oldCaretLoc >= origLineEnd && origLineEnd > origLineRange.location)
+            let wasInLeadingWhitespace = prefixBeforeCaret.allSatisfy { $0 == " " || $0 == "\t" }
+            // On a split `label: instr` line, keep cursor on the label line if caret was on or before `:`.
+            let preferFirstSplitLine = !prefixBeforeCaret.contains(":")
+
+            let savedOrigin = scrollView?.contentView.bounds.origin
+            let clipBounds = scrollView?.contentView.bounds ?? .zero
+            var caretViewportDeltaY: CGFloat? = nil
+            if let lm = tv.layoutManager, let tc = tv.textContainer {
+                let safeCharIdx = min(oldCaretLoc, max(0, origNS.length - 1))
+                let glyphRange = lm.glyphRange(forCharacterRange: NSRange(location: safeCharIdx, length: 0), actualCharacterRange: nil)
+                let lineRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc).offsetBy(
+                    dx: tv.textContainerOrigin.x,
+                    dy: tv.textContainerOrigin.y
+                )
+                if !clipBounds.isEmpty && lineRect.maxY >= clipBounds.minY && lineRect.minY <= clipBounds.maxY {
+                    caretViewportDeltaY = lineRect.minY - clipBounds.minY
+                }
+            }
+
+            let fullRange = NSRange(location: 0, length: origNS.length)
+            let undoMgr = tv.undoManager
+            undoMgr?.beginUndoGrouping()
+            var applied = false
+            if tv.shouldChangeText(in: fullRange, replacementString: result.formatted) {
+                tv.replaceCharacters(in: fullRange, with: result.formatted)
+                tv.didChangeText()
+                parent.onFormatRemapBreakpoints(result, undoMgr)
+                undoMgr?.setActionName("Format Code")
+                applied = true
+            }
+            undoMgr?.endUndoGrouping()
+            guard applied else { return }
+
+            let newNS = tv.string as NSString
+            let targetLine = max(1, min(result.mappedLine(for: origLine, preferFirst: preferFirstSplitLine), tv.lineCount()))
+            let newLineStart = min(tv.lineStartUTF16Offset(forLine: targetLine), newNS.length)
+            let newLineRange: NSRange
+            if newNS.length == 0 {
+                newLineRange = NSRange(location: 0, length: 0)
+            } else if newLineStart >= newNS.length {
+                newLineRange = NSRange(location: newNS.length, length: 0)
+            } else {
+                newLineRange = newNS.lineRange(for: NSRange(location: newLineStart, length: 0))
+            }
+            var newLineEnd = NSMaxRange(newLineRange)
+            while newLineEnd > newLineRange.location {
+                let ch = newNS.character(at: newLineEnd - 1)
+                if ch == 10 || ch == 13 { newLineEnd -= 1 } else { break }
+            }
+            var firstNonWS = newLineRange.location
+            while firstNonWS < newLineEnd {
+                let ch = newNS.character(at: firstNonWS)
+                if ch == 32 || ch == 9 { firstNonWS += 1 } else { break }
+            }
+
+            let newCaretLoc: Int
+            if wasAtEndOfLine {
+                newCaretLoc = newLineEnd
+            } else if wasInLeadingWhitespace {
+                newCaretLoc = firstNonWS
+            } else {
+                let origTrimmedLen = max(1, origLineEnd - origLineRange.location)
+                let newLineLen = newLineEnd - newLineRange.location
+                let fraction = Double(prefixBeforeCaretLen) / Double(origTrimmedLen)
+                let scaled = Int((fraction * Double(newLineLen)).rounded())
+                newCaretLoc = max(firstNonWS, min(newLineEnd, newLineRange.location + scaled))
+            }
+
+            let newCaret = NSRange(location: max(0, min(newCaretLoc, newNS.length)), length: 0)
+            tv.setSelectedRange(newCaret)
+
+            if let clip = scrollView?.contentView {
+                if let deltaY = caretViewportDeltaY, let lm = tv.layoutManager, let tc = tv.textContainer {
+                    lm.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(newNS.length, newCaret.location + 1)))
+                    let safeIdx = min(newCaret.location, max(0, newNS.length - 1))
+                    let glyphRange = lm.glyphRange(forCharacterRange: NSRange(location: safeIdx, length: 0), actualCharacterRange: nil)
+                    let newLineRect = lm.boundingRect(forGlyphRange: glyphRange, in: tc).offsetBy(
+                        dx: tv.textContainerOrigin.x,
+                        dy: tv.textContainerOrigin.y
+                    )
+                    let maxY = max(0, tv.bounds.height - clip.bounds.height)
+                    let maxX = max(0, tv.bounds.width - clip.bounds.width)
+                    let desiredY = max(0, min(newLineRect.minY - deltaY, maxY))
+                    let desiredX = max(0, min(savedOrigin?.x ?? 0, maxX))
+                    clip.scroll(to: NSPoint(x: desiredX, y: desiredY))
+                    scrollView?.reflectScrolledClipView(clip)
+                } else if let origin = savedOrigin {
+                    let maxY = max(0, tv.bounds.height - clip.bounds.height)
+                    let maxX = max(0, tv.bounds.width - clip.bounds.width)
+                    clip.scroll(to: NSPoint(x: max(0, min(origin.x, maxX)), y: max(0, min(origin.y, maxY))))
+                    scrollView?.reflectScrolledClipView(clip)
+                }
+            }
+
+            // Dismiss any autocomplete re-triggered by selection/text change during formatting
+            if parent.completionController.isVisible || !parent.completionController.items.isEmpty {
+                parent.completionController.dismiss(forPrefix: nil)
+            }
+            tv.refreshCursorTarget(immediate: true)
+            parent.onFormatCompleted(true)
         }
 
         // MARK: - Syntax Highlighting
@@ -2691,6 +2895,7 @@ final class MipsNSTextView: NSTextView {
 
     weak var completionController: MipsCompletionController?
     var onFocusLost: (() -> Void)?
+    var onRequestFormat: (() -> Void)?
 
     private let cursorOverlay = CursorEffectsOverlayView()
     private var cachedLineOffsets: [Int] = [0]
@@ -2748,6 +2953,42 @@ final class MipsNSTextView: NSTextView {
         }
         commandObservers.removeAll()
         onFocusLost = nil
+        onRequestFormat = nil
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard isEditable else { return menu }
+
+        let formatItem = NSMenuItem(
+            title: "Format Code",
+            action: #selector(contextMenuFormatCode(_:)),
+            keyEquivalent: "f"
+        )
+        formatItem.keyEquivalentModifierMask = [.command, .shift]
+        formatItem.target = self
+        formatItem.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "Format Code")
+
+        let commentItem = NSMenuItem(
+            title: "Toggle Comment",
+            action: #selector(contextMenuToggleComment(_:)),
+            keyEquivalent: "/"
+        )
+        commentItem.keyEquivalentModifierMask = [.command]
+        commentItem.target = self
+
+        menu.insertItem(NSMenuItem.separator(), at: 0)
+        menu.insertItem(commentItem, at: 0)
+        menu.insertItem(formatItem, at: 0)
+        return menu
+    }
+
+    @objc private func contextMenuFormatCode(_ sender: Any?) {
+        onRequestFormat?()
+    }
+
+    @objc private func contextMenuToggleComment(_ sender: Any?) {
+        toggleCommentOnSelectedLines()
     }
 
     func suspendCursorAnimations() {

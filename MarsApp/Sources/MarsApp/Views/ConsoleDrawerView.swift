@@ -17,6 +17,10 @@ public struct ConsoleDrawerView: View {
     private var theme: MarsTheme { workspace.activeTheme }
     private var s: CGFloat { workspace.uiScale }
 
+    private var isActiveTabEmpty: Bool {
+        workspace.activeConsoleTab == .messages ? workspace.marsMessageEntries.isEmpty : workspace.runIOEntries.isEmpty
+    }
+
     private var activeTabFullText: String {
         workspace.activeConsoleTab == .messages ? workspace.marsMessages : workspace.runIOOutput
     }
@@ -77,7 +81,7 @@ public struct ConsoleDrawerView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(activeTabFullText.isEmpty)
+                .disabled(isActiveTabEmpty)
                 .help("Copy all output from the active console tab")
                 .accessibilityLabel("Copy console output")
 
@@ -190,19 +194,9 @@ public struct ConsoleDrawerView: View {
                 } action: { _, isAtBottom in
                     messagesPinnedToBottom = isAtBottom
                 }
-                .onChange(of: workspace.marsMessageEntries.count) { _, _ in
+                .onChange(of: workspace.marsMessagesRevision) { _, _ in
                     if messagesPinnedToBottom {
-                        scrollToBottom(proxy: proxy, id: "messages-bottom")
-                    }
-                }
-                .onChange(of: workspace.marsMessageEntries.last?.id) { _, _ in
-                    if messagesPinnedToBottom {
-                        scrollToBottom(proxy: proxy, id: "messages-bottom")
-                    }
-                }
-                .onChange(of: workspace.marsMessageEntries.last?.text.count) { _, _ in
-                    if messagesPinnedToBottom {
-                        scrollToBottom(proxy: proxy, id: "messages-bottom")
+                        scrollToBottom(proxy: proxy, id: "messages-bottom", animate: !workspace.executionState.running)
                     }
                 }
 
@@ -247,19 +241,9 @@ public struct ConsoleDrawerView: View {
                     } action: { _, isAtBottom in
                         runIOPinnedToBottom = isAtBottom
                     }
-                    .onChange(of: workspace.runIOEntries.count) { _, _ in
+                    .onChange(of: workspace.runIORevision) { _, _ in
                         if runIOPinnedToBottom {
-                            scrollToBottom(proxy: proxy, id: "runio-bottom")
-                        }
-                    }
-                    .onChange(of: workspace.runIOEntries.last?.id) { _, _ in
-                        if runIOPinnedToBottom {
-                            scrollToBottom(proxy: proxy, id: "runio-bottom")
-                        }
-                    }
-                    .onChange(of: workspace.runIOEntries.last?.text.count) { _, _ in
-                        if runIOPinnedToBottom {
-                            scrollToBottom(proxy: proxy, id: "runio-bottom")
+                            scrollToBottom(proxy: proxy, id: "runio-bottom", animate: !workspace.executionState.running)
                         }
                     }
 
@@ -350,8 +334,8 @@ public struct ConsoleDrawerView: View {
         .accessibilityLabel("Jump to bottom of console output")
     }
 
-    private func scrollToBottom(proxy: ScrollViewProxy, id: String) {
-        if reduceMotion {
+    private func scrollToBottom(proxy: ScrollViewProxy, id: String, animate: Bool = true) {
+        if reduceMotion || !animate {
             proxy.scrollTo(id, anchor: .bottom)
         } else {
             withAnimation(.easeOut(duration: 0.14)) {

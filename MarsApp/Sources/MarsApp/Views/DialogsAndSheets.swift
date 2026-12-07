@@ -174,6 +174,7 @@ public struct DumpMemorySheetView: View {
 public struct SyscallPopupInputSheet: View {
     let request: PendingInputRequest
     let onSubmit: (String?, Bool) -> Void
+    let onStop: () -> Void
     @ViewState private var inputText: String = ""
     @ViewState private var validationError: String? = nil
     @ViewState private var didRespond: Bool = false
@@ -234,6 +235,16 @@ public struct SyscallPopupInputSheet: View {
             }
 
             HStack {
+                Button {
+                    didRespond = true
+                    onStop()
+                } label: {
+                    Label("Stop Program", systemImage: "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .help("Abort input and stop program execution (⌘. / F11)")
+
                 Spacer()
                 Button("Cancel") {
                     sendResponse(value: nil, cancelled: true)
@@ -280,6 +291,7 @@ public struct SyscallPopupInputSheet: View {
 public struct SyscallDialogSheet: View {
     let request: PendingDialogRequest
     let onReply: (String?, Bool, Int) -> Void
+    let onStop: () -> Void
     @ViewState private var inputText: String = ""
     @ViewState private var validationError: String? = nil
     @ViewState private var didRespond: Bool = false
@@ -354,6 +366,16 @@ public struct SyscallDialogSheet: View {
             }
 
             HStack {
+                Button {
+                    didRespond = true
+                    onStop()
+                } label: {
+                    Label("Stop Program", systemImage: "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .help("Dismiss dialog and stop program execution (⌘. / F11)")
+
                 Spacer()
                 if request.kind == "confirm" {
                     Button("Cancel") { sendReply(value: nil, cancelled: true, buttonIndex: 2) }

@@ -90,6 +90,9 @@ public final class MarsWorkspace {
     public var findDirectionForward: Bool = true
     public var replaceTriggerToken: Int = 0
     public var replaceAllTriggerToken: Int = 0
+    public var formatTriggerToken: Int = 0
+    public var formatStatusText: String = ""
+    public var recentlyFormatted: Bool = false
 
     // MARK: - Sheets, Popovers & Windows
     public var showDumpMemorySheet: Bool = false
@@ -137,6 +140,7 @@ public final class MarsWorkspace {
     public var runSpeedIndex: Int = MarsRunSpeed.maxIndex
     public var isTerminated: Bool = false
     public var isSimulatorCommandInFlight: Bool = false
+    public var isStepping: Bool = false
     public var requestedTextScrollAddress: Int? = nil
     public var requestedTextScrollToken: Int = 0
     public var assembledDocumentId: UUID? = nil
@@ -153,14 +157,22 @@ public final class MarsWorkspace {
     public var selectedDataAddress: Int? = nil
     public var changedDataAddresses: Set<Int> = []
 
-    // MARK: - Structured Console Logs (Synced with String Mirrors)
+    // MARK: - Structured Console Logs (O(1) Amortized Trimming & On-Demand String Mirrors)
     public var marsMessageEntries: [ConsoleEntry] = []
     public var runIOEntries: [ConsoleEntry] = []
-    public var marsMessages: String = ""
-    public var runIOOutput: String = ""
+    public var marsMessagesRevision: Int = 0
+    public var runIORevision: Int = 0
     public var inlineInputRequest: PendingInputRequest? = nil
     public var popupInputRequest: PendingInputRequest? = nil
     public var activeDialogRequest: PendingDialogRequest? = nil
+
+    public var marsMessages: String {
+        marsMessageEntries.map(\.text).joined()
+    }
+
+    public var runIOOutput: String {
+        runIOEntries.map(\.text).joined()
+    }
 
     // MARK: - Metadata & Reference Docs
     public var settings: MarsSettingsModel = MarsSettingsModel()
@@ -203,6 +215,7 @@ public final class MarsWorkspace {
     private var eventTask: Task<Void, Never>?
     private var autoSaveTasks: [UUID: Task<Void, Never>] = [:]
     private var autoSaveBadgeClearTask: Task<Void, Never>?
+    private var formatBadgeClearTask: Task<Void, Never>?
     private var liveAnalysisTask: Task<Void, Never>?
     private var periodicRefreshTask: Task<Void, Never>?
     private var analysisGeneration: Int = 0
@@ -224,6 +237,9 @@ public final class MarsWorkspace {
     private var highestSeenRunId: Int = 0
     private var minimumAcceptedRunId: Int = 0
     private var lastCompletedRunId: Int = 0
+    private var stoppedRequestIds: Set<Int> = []
+    private var marsMessagesUTF8Bytes: Int = 0
+    private var runIOUTF8Bytes: Int = 0
     private var lastAnalyzedSuggestionMode: MipsSuggestionMode = .smart
     private var lastAnalyzedExtendedAssembler: Bool = true
     private var mmioKeyQueue: [Int] = []
@@ -279,7 +295,7 @@ public final class MarsWorkspace {
     }
 
     public var hasPendingStop: Bool {
-        executionState.running || inlineInputRequest != nil || popupInputRequest != nil || activeDialogRequest != nil
+        executionState.running || isStepping || inlineInputRequest != nil || popupInputRequest != nil || activeDialogRequest != nil
     }
 
     public var isAssembledSourceStale: Bool {
@@ -621,6 +637,16 @@ public final class MarsWorkspace {
         isShuttingDown = false
         sawMissingJavaMessage = false
         backendError = nil
+        highestSeenRunId = 0
+        minimumAcceptedRunId = 0
+        lastCompletedRunId = 0
+        isSimulatorCommandInFlight = false
+        isStepping = false
+        executionState.running = false
+        inlineInputRequest = nil
+        popupInputRequest = nil
+        activeDialogRequest = nil
+        stoppedRequestIds.removeAll()
         eventTask?.cancel()
         eventTask = Task { [weak self] in
             guard let self else { return }
@@ -671,6 +697,8 @@ public final class MarsWorkspace {
         autoSaveTasks.removeAll()
         autoSaveBadgeClearTask?.cancel()
         autoSaveBadgeClearTask = nil
+        formatBadgeClearTask?.cancel()
+        formatBadgeClearTask = nil
         liveAnalysisTask?.cancel()
         liveAnalysisTask = nil
         runIOFlushTask?.cancel()
@@ -730,7 +758,10 @@ public final class MarsWorkspace {
         case .marsMessage(let text):
             let kind: ConsoleLineKind = text.localizedCaseInsensitiveContains("error") ? .stderr : .info
             appendMarsMessage(text, kind: kind)
-        case .stateTick(let state, let updatedText):
+        case .stateTick(let state, let updatedText, let runId):
+            if let rid = runId, (rid < minimumAcceptedRunId || rid <= lastCompletedRunId) {
+                return
+            }
             // Ignore stale ticks after execution has stopped or been reset
             guard executionState.running else { return }
             applyExecutionState(state)
@@ -747,6 +778,12 @@ public final class MarsWorkspace {
                     await self.refreshActiveToolsIfConnected(onlyIfDirty: true)
                 }
             }
+        case .runProgress(let totalInstructions, let runId):
+            if let rid = runId, (rid < minimumAcceptedRunId || rid <= lastCompletedRunId) {
+                return
+            }
+            guard executionState.running else { return }
+            executionState.telemetry.totalInstructions = totalInstructions
         case .runFinished(let done, let reason, let errorMsg, let state, let updatedText, let exitCode, let runId):
             if let rid = runId {
                 if rid < minimumAcceptedRunId || rid <= lastCompletedRunId {
@@ -755,6 +792,9 @@ public final class MarsWorkspace {
                 lastCompletedRunId = max(lastCompletedRunId, rid)
                 highestSeenRunId = max(highestSeenRunId, rid)
             }
+            inlineInputRequest = nil
+            popupInputRequest = nil
+            activeDialogRequest = nil
             flushPendingRunIO()
             applyExecutionState(state)
             if let updatedText {
@@ -784,16 +824,18 @@ public final class MarsWorkspace {
             activeDialogRequest = req
             statusHeadline = "Waiting for Dialog"
             statusBadgeColor = .blue
-        case .mmioDisplay(let charCode, let clear):
+        case .mmioDisplay(let text, let clear):
             if clear {
                 mmioDisplayText = ""
-            } else if let scalar = UnicodeScalar(charCode) {
-                mmioDisplayText.append(Character(scalar))
+            }
+            if !text.isEmpty {
+                mmioDisplayText.append(text)
                 clampMMIODisplayText()
             }
         case .terminated(let status):
             backendReady = false
             executionState.running = false
+            isStepping = false
             inlineInputRequest = nil
             popupInputRequest = nil
             activeDialogRequest = nil
@@ -1023,6 +1065,26 @@ public final class MarsWorkspace {
     public func requestQuickFix(_ diagnostic: MipsLiveDiagnostic) {
         quickFixTokenCounter &+= 1
         pendingQuickFix = PendingQuickFixRequest(token: quickFixTokenCounter, diagnostic: diagnostic)
+    }
+
+    public func requestFormatActiveDocument() {
+        guard activeDocument != nil, mode == .edit, !executionState.running else { return }
+        formatTriggerToken &+= 1
+    }
+
+    public func recordFormatFeedback(didChange: Bool) {
+        let text = didChange ? "Formatted" : "Already formatted"
+        formatStatusText = text
+        recentlyFormatted = didChange
+        formatBadgeClearTask?.cancel()
+        formatBadgeClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.formatStatusText == text {
+                self.formatStatusText = ""
+            }
+            self.recentlyFormatted = false
+        }
     }
 
     public func applyQuickFix(_ diag: MipsLiveDiagnostic) {
@@ -1741,10 +1803,16 @@ public final class MarsWorkspace {
                 highestSeenRunId = max(highestSeenRunId, rid)
             }
             if (res["started"] as? Bool) == false {
-                executionState.running = false
+                if (res["reason"] as? String) != "already_running" {
+                    executionState.running = false
+                    statusHeadline = "Ready"
+                    statusBadgeColor = .secondary
+                }
             }
         } catch {
             executionState.running = false
+            statusHeadline = "Run Error"
+            statusBadgeColor = .red
             appendMarsMessage("Run error: \(error.localizedDescription)\n", kind: .stderr)
         }
     }
@@ -1752,12 +1820,17 @@ public final class MarsWorkspace {
     public func stepForward() async {
         guard canRunOrStep else { return }
         isSimulatorCommandInFlight = true
-        defer { isSimulatorCommandInFlight = false }
+        isStepping = true
+        defer {
+            isStepping = false
+            isSimulatorCommandInFlight = false
+        }
         do {
             let res = try await rpc("step", params: [
                 "count": 1,
                 "programArgs": programArgumentsText
             ])
+            flushPendingRunIO()
             if let stDict = res["state"] as? [String: Any] {
                 applyExecutionState(MarsEngineClient.parseState(stDict))
             }
@@ -1767,6 +1840,9 @@ public final class MarsWorkspace {
             let reason = (res["reason"] as? String) ?? ""
             let exitCode = res["exitCode"] as? Int
             if let errMsg = res["errorMessage"] as? String, !errMsg.isEmpty {
+                inlineInputRequest = nil
+                popupInputRequest = nil
+                activeDialogRequest = nil
                 isTerminated = true
                 activeRegisterBank = .cp0
                 appendMarsMessage(errMsg + "\n", kind: .stderr)
@@ -1776,12 +1852,18 @@ public final class MarsWorkspace {
                 statusBadgeColor = .red
                 triggerBeginnerTip(.runtimeException)
             } else if (res["done"] as? Bool) == true {
+                inlineInputRequest = nil
+                popupInputRequest = nil
+                activeDialogRequest = nil
                 applyTerminationReason(
                     reason: reason.isEmpty ? "NORMAL_TERMINATION" : reason,
                     done: true,
                     exitCode: exitCode
                 )
             } else if reason == "STOPPED" {
+                inlineInputRequest = nil
+                popupInputRequest = nil
+                activeDialogRequest = nil
                 applyTerminationReason(reason: "STOPPED", done: false, exitCode: exitCode)
             } else {
                 isTerminated = false
@@ -1791,6 +1873,9 @@ public final class MarsWorkspace {
             await refreshDataSegment()
             await refreshActiveToolsIfConnected()
         } catch {
+            inlineInputRequest = nil
+            popupInputRequest = nil
+            activeDialogRequest = nil
             appendMarsMessage("Step error: \(error.localizedDescription)\n", kind: .stderr)
         }
     }
@@ -1818,16 +1903,75 @@ public final class MarsWorkspace {
         }
     }
 
-    public func pauseExecution() async {
-        guard executionState.running else { return }
-        _ = try? await rpc("pause")
-    }
-
-    public func stopExecution() async {
+    private func suppressActivePromptRequestsForStop() {
+        if let id = inlineInputRequest?.requestId { stoppedRequestIds.insert(id) }
+        if let id = popupInputRequest?.requestId { stoppedRequestIds.insert(id) }
+        if let id = activeDialogRequest?.requestId { stoppedRequestIds.insert(id) }
+        if stoppedRequestIds.count > 64 {
+            stoppedRequestIds = Set(stoppedRequestIds.sorted().suffix(32))
+        }
         inlineInputRequest = nil
         popupInputRequest = nil
         activeDialogRequest = nil
-        _ = try? await rpc("stop")
+    }
+
+    public func pauseExecution() async {
+        guard executionState.running else { return }
+        do {
+            let res = try await rpc("pause")
+            if (res["wasRunning"] as? Bool) == false {
+                flushPendingRunIO()
+                if let stDict = res["state"] as? [String: Any] {
+                    applyExecutionState(MarsEngineClient.parseState(stDict))
+                } else {
+                    executionState.running = false
+                }
+                statusHeadline = "Paused"
+                statusBadgeColor = .yellow
+                await refreshDataSegment()
+                await refreshActiveToolsIfConnected(onlyIfDirty: false)
+            }
+        } catch {
+            executionState.running = false
+            statusHeadline = "Paused"
+            statusBadgeColor = .yellow
+        }
+    }
+
+    public func stopExecution() async {
+        suppressActivePromptRequestsForStop()
+        let wasLocallyRunning = executionState.running
+        if wasLocallyRunning {
+            statusHeadline = "Stopping…"
+            statusBadgeColor = .orange
+        }
+        do {
+            let res = try await rpc("stop")
+            if (res["wasRunning"] as? Bool) == false {
+                flushPendingRunIO()
+                if let stDict = res["state"] as? [String: Any] {
+                    applyExecutionState(MarsEngineClient.parseState(stDict))
+                } else {
+                    executionState.running = false
+                }
+                isStepping = false
+                if wasLocallyRunning {
+                    applyTerminationReason(reason: "STOPPED", done: false, exitCode: nil)
+                } else {
+                    statusHeadline = "Stopped"
+                    statusBadgeColor = .secondary
+                }
+                await refreshDataSegment()
+                await refreshActiveToolsIfConnected(onlyIfDirty: false)
+            }
+        } catch {
+            flushPendingRunIO()
+            executionState.running = false
+            isStepping = false
+            isSimulatorCommandInFlight = false
+            statusHeadline = "Stopped"
+            statusBadgeColor = .secondary
+        }
     }
 
     public func resetSimulator() async {
@@ -1836,9 +1980,7 @@ public final class MarsWorkspace {
         isSimulatorCommandInFlight = true
         defer { isSimulatorCommandInFlight = false }
 
-        inlineInputRequest = nil
-        popupInputRequest = nil
-        activeDialogRequest = nil
+        suppressActivePromptRequestsForStop()
         minimumAcceptedRunId = max(minimumAcceptedRunId, highestSeenRunId + 1)
         do {
             let res = try await rpc("reset", params: [
@@ -1907,6 +2049,35 @@ public final class MarsWorkspace {
     public func sourceBreakpointLines(for doc: MarsDocument) -> Set<Int> {
         let key = sourceFileKey(for: doc)
         return Set(sourceBreakpoints.filter { $0.fileKey == key }.map(\.line))
+    }
+
+    public func setSourceBreakpointLines(_ lines: Set<Int>, for doc: MarsDocument, undoManager: UndoManager? = nil) {
+        let key = sourceFileKey(for: doc)
+        guard !key.isEmpty else { return }
+        let previous = Set(sourceBreakpoints.filter { $0.fileKey == key }.map(\.line))
+        guard previous != lines else { return }
+
+        sourceBreakpoints = sourceBreakpoints.filter { $0.fileKey != key }
+        for line in lines where line > 0 {
+            sourceBreakpoints.insert(SourceBreakpointKey(fileKey: key, line: line))
+        }
+        if executionState.assembled {
+            reResolveSourceBreakpoints()
+        }
+
+        undoManager?.registerUndo(withTarget: self) { [weak doc, weak undoManager] ws in
+            MainActor.assumeIsolated {
+                guard let doc else { return }
+                ws.setSourceBreakpointLines(previous, for: doc, undoManager: undoManager)
+            }
+        }
+    }
+
+    public func remapSourceBreakpoints(for doc: MarsDocument, using result: MipsFormatResult, undoManager: UndoManager?) {
+        let oldLines = sourceBreakpointLines(for: doc)
+        guard !oldLines.isEmpty else { return }
+        let newLines = Set(oldLines.map { result.mappedLine(for: $0, preferFirst: false) })
+        setSourceBreakpointLines(newLines, for: doc, undoManager: undoManager)
     }
 
     public func toggleBreakpointAtSourceLine(_ line: Int) {
@@ -2123,6 +2294,7 @@ public final class MarsWorkspace {
     // MARK: - Interactive Input & Syscall Dialog Replies
 
     public func submitInput(requestId: Int, value: String?, cancelled: Bool = false) {
+        guard !stoppedRequestIds.contains(requestId) else { return }
         if let req = inlineInputRequest, req.requestId == requestId {
             if !cancelled, let v = value {
                 let echoed = (req.kind == "char") ? v : (v + "\n")
@@ -2148,6 +2320,7 @@ public final class MarsWorkspace {
     }
 
     public func submitDialog(requestId: Int, value: String? = nil, cancelled: Bool = false, buttonIndex: Int = 0) {
+        guard !stoppedRequestIds.contains(requestId) else { return }
         if activeDialogRequest?.requestId == requestId {
             activeDialogRequest = nil
         }
@@ -2651,32 +2824,100 @@ public final class MarsWorkspace {
 
     // MARK: - Structured Console Helpers
 
+    private static func utf8Tail(_ text: String, maxBytes: Int) -> String {
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var idx = utf8.index(utf8.endIndex, offsetBy: -maxBytes)
+        while idx < text.endIndex && idx.samePosition(in: text) == nil {
+            idx = utf8.index(after: idx)
+        }
+        return String(text[idx...])
+    }
+
+    private static func splitConsoleChunk(_ text: String, maxSegmentBytes: Int = 1536) -> [String] {
+        guard text.utf8.count > maxSegmentBytes else { return [text] }
+        var segments: [String] = []
+        let utf8 = text.utf8
+        var start = text.startIndex
+        while start < text.endIndex {
+            let remaining = utf8.distance(from: start, to: text.endIndex)
+            if remaining <= maxSegmentBytes {
+                segments.append(String(text[start...]))
+                break
+            }
+            var end = utf8.index(start, offsetBy: maxSegmentBytes)
+            while end > start && end.samePosition(in: text) == nil {
+                end = utf8.index(before: end)
+            }
+            if end == start {
+                end = text.index(after: start)
+            }
+            // Prefer splitting right after the last newline in the window for clean rows
+            if let nl = text[start..<end].lastIndex(of: "\n") {
+                let afterNl = text.index(after: nl)
+                if afterNl > start {
+                    end = afterNl
+                }
+            }
+            segments.append(String(text[start..<end]))
+            start = end
+        }
+        return segments
+    }
+
+    private static func trimConsoleEntries(
+        _ entries: inout [ConsoleEntry],
+        totalUTF8Bytes: inout Int,
+        maxEntries: Int,
+        maxBytes: Int,
+        trimmedTargetBytes: Int
+    ) {
+        var dropCount = 0
+        let count = entries.count
+        if count > maxEntries {
+            dropCount = count - maxEntries
+            for i in 0..<dropCount {
+                totalUTF8Bytes -= entries[i].text.utf8.count
+            }
+        }
+        if totalUTF8Bytes > maxBytes {
+            while count - dropCount > 1 && totalUTF8Bytes > trimmedTargetBytes {
+                totalUTF8Bytes -= entries[dropCount].text.utf8.count
+                dropCount += 1
+            }
+        }
+        if dropCount > 0 {
+            entries.removeFirst(dropCount)
+        }
+        if totalUTF8Bytes < 0 {
+            totalUTF8Bytes = entries.reduce(0) { $0 + $1.text.utf8.count }
+        }
+    }
+
     public func appendMarsMessage(_ text: String, kind: ConsoleLineKind = .info) {
         guard !text.isEmpty else { return }
         if text.contains("Unable to locate a Java Runtime") {
             sawMissingJavaMessage = true
         }
-        marsMessageEntries.append(ConsoleEntry(kind: kind, text: text))
-        marsMessages.append(text)
-
-        var trimmed = false
-        if marsMessageEntries.count > Self.maxConsoleEntries {
-            marsMessageEntries.removeFirst(marsMessageEntries.count - Self.maxConsoleEntries)
-            trimmed = true
+        let bounded = Self.utf8Tail(text, maxBytes: Self.maxConsoleChars)
+        for seg in Self.splitConsoleChunk(bounded) {
+            marsMessageEntries.append(ConsoleEntry(kind: kind, text: seg))
+            marsMessagesUTF8Bytes += seg.utf8.count
         }
-        if marsMessages.count > Self.maxConsoleChars {
-            marsMessages = String(marsMessages.suffix(Self.trimmedConsoleChars))
-            while marsMessageEntries.count > 1 && marsMessageEntries.reduce(0, { $0 + $1.text.count }) > Self.maxConsoleChars {
-                marsMessageEntries.removeFirst()
-            }
-        } else if trimmed {
-            marsMessages = marsMessageEntries.map(\.text).joined()
-        }
+        Self.trimConsoleEntries(
+            &marsMessageEntries,
+            totalUTF8Bytes: &marsMessagesUTF8Bytes,
+            maxEntries: Self.maxConsoleEntries,
+            maxBytes: Self.maxConsoleChars,
+            trimmedTargetBytes: Self.trimmedConsoleChars
+        )
+        marsMessagesRevision &+= 1
     }
 
     public func clearMarsMessages(clearErrors: Bool = false) {
         marsMessageEntries.removeAll()
-        marsMessages = ""
+        marsMessagesUTF8Bytes = 0
+        marsMessagesRevision &+= 1
         if clearErrors {
             errors = []
         }
@@ -2684,30 +2925,31 @@ public final class MarsWorkspace {
 
     public func appendRunIO(_ text: String, kind: ConsoleLineKind = .stdout) {
         guard !text.isEmpty else { return }
-        if kind == .stdout,
-           let last = runIOEntries.last,
-           last.kind == .stdout,
-           !last.text.hasSuffix("\n"),
-           last.text.count + text.count <= 2048 {
-            runIOEntries[runIOEntries.count - 1] = ConsoleEntry(id: last.id, kind: .stdout, text: last.text + text)
-        } else {
-            runIOEntries.append(ConsoleEntry(kind: kind, text: text))
-        }
-        runIOOutput.append(text)
+        let bounded = Self.utf8Tail(text, maxBytes: Self.maxConsoleChars)
+        let segments = (kind == .stdout) ? Self.splitConsoleChunk(bounded) : [bounded]
 
-        var trimmed = false
-        if runIOEntries.count > Self.maxConsoleEntries {
-            runIOEntries.removeFirst(runIOEntries.count - Self.maxConsoleEntries)
-            trimmed = true
-        }
-        if runIOOutput.count > Self.maxConsoleChars {
-            runIOOutput = String(runIOOutput.suffix(Self.trimmedConsoleChars))
-            while runIOEntries.count > 1 && runIOEntries.reduce(0, { $0 + $1.text.count }) > Self.maxConsoleChars {
-                runIOEntries.removeFirst()
+        for seg in segments where !seg.isEmpty {
+            let segBytes = seg.utf8.count
+            if kind == .stdout,
+               let last = runIOEntries.last,
+               last.kind == .stdout,
+               !last.text.hasSuffix("\n"),
+               last.text.utf8.count + segBytes <= 1536 {
+                runIOEntries[runIOEntries.count - 1] = ConsoleEntry(id: last.id, kind: .stdout, text: last.text + seg)
+            } else {
+                runIOEntries.append(ConsoleEntry(kind: kind, text: seg))
             }
-        } else if trimmed {
-            runIOOutput = runIOEntries.map(\.text).joined()
+            runIOUTF8Bytes += segBytes
         }
+
+        Self.trimConsoleEntries(
+            &runIOEntries,
+            totalUTF8Bytes: &runIOUTF8Bytes,
+            maxEntries: Self.maxConsoleEntries,
+            maxBytes: Self.maxConsoleChars,
+            trimmedTargetBytes: Self.trimmedConsoleChars
+        )
+        runIORevision &+= 1
     }
 
     public func clearRunIO() {
@@ -2715,7 +2957,8 @@ public final class MarsWorkspace {
         runIOFlushTask = nil
         pendingRunIOBuffer.removeAll(keepingCapacity: false)
         runIOEntries.removeAll()
-        runIOOutput = ""
+        runIOUTF8Bytes = 0
+        runIORevision &+= 1
     }
 
     // MARK: - Execution State Application

@@ -54,6 +54,13 @@ public class MarsBridge {
             return t;
         }
     });
+    private final ScheduledExecutorService periodicExecutor = Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "MarsBridge-Periodic");
+            t.setDaemon(true);
+            return t;
+        }
+    });
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile boolean finishing = false;
     private final Object simDoneLock = new Object();
@@ -189,6 +196,8 @@ public class MarsBridge {
             }
         }
         waitForSimStop(1500);
+        periodicExecutor.shutdownNow();
+        BridgeIO.shutdown();
         System.exit(0);
     }
 
@@ -266,6 +275,8 @@ public class MarsBridge {
             return handleGetHelpHtml(str(params.get("filename"), "MarsHelpIntro.html"));
         } else if ("shutdown".equals(method)) {
             waitForSimStop(1500);
+            periodicExecutor.shutdownNow();
+            BridgeIO.shutdown();
             toolIoExecutor.shutdownNow();
             simExecutor.shutdownNow();
             new Thread(new Runnable() {
@@ -864,7 +875,7 @@ public class MarsBridge {
 
         stopRequested = false;
         pauseRequested = false;
-        BridgeIO.clearStopRequested();
+        BridgeIO.beginRun();
         Simulator.getInstance().clearPendingStop();
         started = true;
         runGeneration.incrementAndGet();
@@ -907,6 +918,8 @@ public class MarsBridge {
                     errorMsg = t.getMessage() != null ? t.getMessage() : t.toString();
                 } finally {
                     try {
+                        BridgeIO.flushRunOutput(true);
+                        telemetry.flushMmioDisplay();
                         if (done || stopRequested) {
                             SystemIO.resetFiles();
                         }
@@ -999,7 +1012,7 @@ public class MarsBridge {
 
         stopRequested = false;
         pauseRequested = false;
-        BridgeIO.clearStopRequested();
+        BridgeIO.beginRun();
         Simulator.getInstance().clearPendingStop();
         started = true;
         final long gen = runGeneration.incrementAndGet();
@@ -1009,12 +1022,14 @@ public class MarsBridge {
                 String reason = "NORMAL_TERMINATION";
                 String errorMsg = null;
                 boolean done = false;
+                ScheduledFuture<?> progressFuture = null;
                 try {
                     if (applyArgs) {
                         applyProgramArgumentsIfNeeded(lastProgramArgs);
                     }
                     telemetry.clearTextSegmentDirty();
                     if (runSpeed >= 40.0) {
+                        progressFuture = startMaxSpeedProgressReporter(gen);
                         // Flat-out unlimited speed via real MARS Simulator
                         snapshotRegistersBaseline();
                         lastWrittenDataAddr = null;
@@ -1057,6 +1072,11 @@ public class MarsBridge {
                             lastWrittenDataAddr = null;
                             snapshotRegistersBaseline();
                             done = Globals.program.simulateFromPC(null, 1, null);
+                            if (stopRequested || pauseRequested) {
+                                break;
+                            }
+                            BridgeIO.flushRunOutput(false);
+                            telemetry.flushMmioDisplay();
                             List<Integer> cg = diffGpr();
                             List<Integer> c0 = diffCp0();
                             List<Integer> c1 = diffCp1();
@@ -1094,6 +1114,7 @@ public class MarsBridge {
                                     reason = "PAUSED";
                                     done = false;
                                 } else {
+                                    progressFuture = startMaxSpeedProgressReporter(gen);
                                     done = Globals.program.simulateFromPC(breakpoints, -1, null);
                                     if (stopRequested) {
                                         reason = "STOPPED";
@@ -1140,7 +1161,12 @@ public class MarsBridge {
                     reason = "EXCEPTION";
                     errorMsg = t.getMessage() != null ? t.getMessage() : t.toString();
                 } finally {
+                    if (progressFuture != null) {
+                        progressFuture.cancel(false);
+                    }
                     try {
+                        BridgeIO.flushRunOutput(true);
+                        telemetry.flushMmioDisplay();
                         if (done || stopRequested) {
                             SystemIO.resetFiles();
                         }
@@ -1173,16 +1199,51 @@ public class MarsBridge {
         return mapOf("started", true, "runId", gen);
     }
 
+    private ScheduledFuture<?> startMaxSpeedProgressReporter(final long gen) {
+        try {
+            return periodicExecutor.scheduleAtFixedRate(new Runnable() {
+                public void run() {
+                    if (!running.get() || stopRequested || pauseRequested || runGeneration.get() != gen) {
+                        return;
+                    }
+                    Map<String, Object> ev = new LinkedHashMap<String, Object>();
+                    ev.put("event", "run_progress");
+                    ev.put("runId", gen);
+                    ev.put("totalInstructions", telemetry.totalInstructions);
+                    emit(ev);
+                }
+            }, 250L, 250L, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+            return null;
+        }
+    }
+
     private Map<String, Object> handlePause() {
+        boolean wasRunning = running.get();
         pauseRequested = true;
+        BridgeIO.notifyPause();
         synchronized (sleepLock) {
             sleepLock.notifyAll();
         }
         Simulator.getInstance().stopExecution(null);
-        return mapOf("paused", true);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("paused", true);
+        out.put("wasRunning", wasRunning);
+        if (!wasRunning) {
+            out.put("state", buildFullExecutionState(
+                Collections.<Integer>emptyList(),
+                Collections.<Integer>emptyList(),
+                Collections.<Integer>emptyList(),
+                null,
+                Simulator.inDelaySlot(),
+                false
+            ));
+        }
+        return out;
     }
 
     private Map<String, Object> handleStop() {
+        boolean wasRunning = running.get();
         stopRequested = true;
         pauseRequested = false;
         BridgeIO.cancelAllPending();
@@ -1190,10 +1251,21 @@ public class MarsBridge {
             sleepLock.notifyAll();
         }
         Simulator.getInstance().stopExecution(null);
-        if (!running.get()) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        out.put("stopped", true);
+        out.put("wasRunning", wasRunning);
+        if (!wasRunning) {
             SystemIO.resetFiles();
+            out.put("state", buildFullExecutionState(
+                Collections.<Integer>emptyList(),
+                Collections.<Integer>emptyList(),
+                Collections.<Integer>emptyList(),
+                null,
+                Simulator.inDelaySlot(),
+                false
+            ));
         }
-        return mapOf("stopped", true);
+        return out;
     }
 
     private Map<String, Object> handleReset(Map<String, Object> params) throws Exception {
@@ -1784,7 +1856,7 @@ public class MarsBridge {
 
         // Instruction counter & statistics
         volatile boolean statsEnabled = true;
-        long totalInstructions = 0;
+        volatile long totalInstructions = 0;
         long countR = 0, countI = 0, countJ = 0;
         long catAlu = 0, catJump = 0, catBranch = 0, catMemory = 0, catOther = 0;
 
@@ -1792,6 +1864,11 @@ public class MarsBridge {
         volatile boolean mmioDisplayEnabled = false;
         volatile boolean mmioKeyboardActive = false;
         final StringBuilder mmioDisplayOutput = new StringBuilder();
+        private final Object mmioEmitLock = new Object();
+        private final StringBuilder mmioPendingText = new StringBuilder();
+        private boolean mmioPendingClear = false;
+        private boolean mmioFlushScheduled = false;
+        private long lastMmioFlushNs = 0L;
 
         // Digital Lab Sim
         volatile boolean digitalLabEnabled = false;
@@ -1847,6 +1924,84 @@ public class MarsBridge {
             synchronized (this) {
                 mmioDisplayOutput.setLength(0);
             }
+            synchronized (mmioEmitLock) {
+                mmioPendingText.setLength(0);
+                mmioPendingClear = false;
+            }
+        }
+
+        void flushMmioDisplay() {
+            boolean doClear;
+            String text;
+            synchronized (mmioEmitLock) {
+                if (!mmioPendingClear && mmioPendingText.length() == 0) {
+                    return;
+                }
+                doClear = mmioPendingClear;
+                text = mmioPendingText.toString();
+                mmioPendingClear = false;
+                mmioPendingText.setLength(0);
+                lastMmioFlushNs = System.nanoTime();
+            }
+            if (doClear) {
+                Map<String, Object> clrEv = new LinkedHashMap<String, Object>();
+                clrEv.put("event", "mmio_display");
+                clrEv.put("charCode", 12);
+                clrEv.put("clear", true);
+                emit(clrEv);
+            }
+            if (!text.isEmpty()) {
+                Map<String, Object> ev = new LinkedHashMap<String, Object>();
+                ev.put("event", "mmio_display");
+                ev.put("text", text);
+                if (text.length() == 1) {
+                    ev.put("charCode", (int) text.charAt(0));
+                }
+                ev.put("clear", false);
+                emit(ev);
+            }
+        }
+
+        private void enqueueMmioDisplayChar(char ch) {
+            if (stopRequested) return;
+            boolean shouldFlushNow = false;
+            boolean shouldSchedule = false;
+            synchronized (mmioEmitLock) {
+                if (ch == 12) {
+                    mmioPendingText.setLength(0);
+                    mmioPendingClear = true;
+                } else {
+                    mmioPendingText.append(ch);
+                    if (mmioPendingText.length() > MMIO_DISPLAY_MAX_CHARS) {
+                        mmioPendingText.delete(0, mmioPendingText.length() - MMIO_DISPLAY_MAX_CHARS);
+                    }
+                }
+                long now = System.nanoTime();
+                if (lastMmioFlushNs == 0L || (now - lastMmioFlushNs) >= 16_000_000L || mmioPendingText.length() >= 4096) {
+                    shouldFlushNow = true;
+                } else if (!mmioFlushScheduled) {
+                    mmioFlushScheduled = true;
+                    shouldSchedule = true;
+                }
+            }
+            if (shouldFlushNow) {
+                flushMmioDisplay();
+            } else if (shouldSchedule) {
+                try {
+                    periodicExecutor.schedule(new Runnable() {
+                        public void run() {
+                            synchronized (mmioEmitLock) {
+                                mmioFlushScheduled = false;
+                            }
+                            flushMmioDisplay();
+                        }
+                    }, 16L, TimeUnit.MILLISECONDS);
+                } catch (RejectedExecutionException ignored) {
+                    synchronized (mmioEmitLock) {
+                        mmioFlushScheduled = false;
+                    }
+                }
+            }
         }
 
         void reset() {
@@ -1864,6 +2019,11 @@ public class MarsBridge {
                 }
                 if ("all".equals(s) || "mmio".equals(s)) {
                     mmioDisplayOutput.setLength(0);
+                    synchronized (mmioEmitLock) {
+                        mmioPendingText.setLength(0);
+                        mmioPendingClear = false;
+                        lastMmioFlushNs = 0L;
+                    }
                     mmioKeyboardActive = false;
                     if (mmioDisplayEnabled) {
                         needTxInit = true;
@@ -2116,11 +2276,7 @@ public class MarsBridge {
                     } finally {
                         setSuppressObserver(false);
                     }
-                    Map<String, Object> ev = new LinkedHashMap<String, Object>();
-                    ev.put("event", "mmio_display");
-                    ev.put("charCode", val & 0xFF);
-                    ev.put("clear", ch == 12);
-                    emit(ev);
+                    enqueueMmioDisplayChar(ch);
                 }
             }
 

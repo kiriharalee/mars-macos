@@ -6,6 +6,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Routes MARS Run I/O and interactive syscall dialogs to/from the native macOS SwiftUI frontend.
+ * Coalesces and pace-limits sustained Run I/O bursts so runaway print loops never saturate
+ * the JSON-line stdio pipe or starve Stop/Pause RPC commands.
  */
 public final class BridgeIO {
 
@@ -41,12 +43,36 @@ public final class BridgeIO {
         }
     }
 
+    private static final int RUN_IO_FLUSH_THRESHOLD_CHARS = 8192;
+    private static final int RUN_IO_MAX_CHUNK_CHARS = 32768;
+    private static final long RUN_IO_FLUSH_INTERVAL_NS = 16_000_000L; // ~60 Hz
+    private static final long RUN_IO_BURST_ALLOWANCE_CHARS = 262_144L; // 256 KB unthrottled burst per run
+
     private static volatile boolean active = false;
     private static volatile EventSink sink = null;
     private static volatile boolean stopRequested = false;
+    private static volatile boolean pauseRequested = false;
     private static final AtomicInteger nextRequestId = new AtomicInteger(1);
     private static final ConcurrentHashMap<Integer, BlockingQueue<DialogReply>> pending =
         new ConcurrentHashMap<Integer, BlockingQueue<DialogReply>>();
+
+    // Lock hierarchy: runIOFlushLock -> runIOLock (brief swap only) -> sink.emit (writeLock)
+    // cancelAllPending / notifyPause only acquire runIOLock, never waiting on runIOFlushLock or writeLock.
+    private static final Object runIOFlushLock = new Object();
+    private static final Object runIOLock = new Object();
+    private static final StringBuilder runIOBuf = new StringBuilder(4096);
+    private static long lastRunIOFlushNs = 0L;
+    private static long runIOCharsInRun = 0L;
+    private static boolean runIOFlushScheduled = false;
+
+    private static final ScheduledExecutorService flushScheduler =
+        Executors.newSingleThreadScheduledExecutor(new ThreadFactory() {
+            public Thread newThread(Runnable r) {
+                Thread t = new Thread(r, "MarsBridge-IOFlush");
+                t.setDaemon(true);
+                return t;
+            }
+        });
 
     private BridgeIO() {}
 
@@ -59,24 +85,138 @@ public final class BridgeIO {
         return active && sink != null;
     }
 
+    public static void beginRun() {
+        stopRequested = false;
+        pauseRequested = false;
+        synchronized (runIOLock) {
+            runIOBuf.setLength(0);
+            lastRunIOFlushNs = 0L;
+            runIOCharsInRun = 0L;
+        }
+    }
+
     public static void clearStopRequested() {
         stopRequested = false;
+        pauseRequested = false;
     }
 
     public static boolean isStopRequested() {
         return stopRequested;
     }
 
+    public static void notifyPause() {
+        pauseRequested = true;
+        synchronized (runIOLock) {
+            runIOLock.notifyAll();
+        }
+    }
+
+    public static void shutdown() {
+        flushScheduler.shutdownNow();
+    }
+
     public static void emitRunOutput(String text) {
-        if (!isActive() || text == null) return;
-        Map<String, Object> ev = new LinkedHashMap<String, Object>();
-        ev.put("event", "run_io");
-        ev.put("text", text);
-        sink.emit(ev);
+        if (!isActive() || text == null || text.isEmpty()) return;
+        if (stopRequested) return;
+
+        boolean shouldFlushNow = false;
+        boolean shouldScheduleFlush = false;
+
+        synchronized (runIOLock) {
+            if (stopRequested) return;
+
+            runIOBuf.append(text);
+            long now = System.nanoTime();
+            boolean firstInRun = (lastRunIOFlushNs == 0L);
+            long elapsedNs = firstInRun ? RUN_IO_FLUSH_INTERVAL_NS : (now - lastRunIOFlushNs);
+
+            // Sustained high-volume flood pacing after initial 256 KB burst:
+            // pace to ~60 Hz x 32 KB (~2 MB/s) while staying instantly interruptible on Stop/Pause.
+            if (!firstInRun
+                && runIOCharsInRun >= RUN_IO_BURST_ALLOWANCE_CHARS
+                && runIOBuf.length() >= RUN_IO_MAX_CHUNK_CHARS
+                && elapsedNs < RUN_IO_FLUSH_INTERVAL_NS) {
+                long remainingNs = RUN_IO_FLUSH_INTERVAL_NS - elapsedNs;
+                while (remainingNs > 0L && !stopRequested && !pauseRequested) {
+                    long ms = remainingNs / 1_000_000L;
+                    int ns = (int) (remainingNs % 1_000_000L);
+                    try {
+                        runIOLock.wait(ms, ns);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    remainingNs = RUN_IO_FLUSH_INTERVAL_NS - (System.nanoTime() - lastRunIOFlushNs);
+                }
+                if (stopRequested) {
+                    return;
+                }
+                shouldFlushNow = true;
+            } else if (firstInRun
+                || elapsedNs >= RUN_IO_FLUSH_INTERVAL_NS
+                || (runIOCharsInRun < RUN_IO_BURST_ALLOWANCE_CHARS && runIOBuf.length() >= RUN_IO_FLUSH_THRESHOLD_CHARS)) {
+                shouldFlushNow = true;
+            } else if (!runIOFlushScheduled) {
+                runIOFlushScheduled = true;
+                shouldScheduleFlush = true;
+            }
+        }
+
+        if (shouldFlushNow) {
+            flushRunOutput(false);
+        } else if (shouldScheduleFlush) {
+            try {
+                flushScheduler.schedule(new Runnable() {
+                    public void run() {
+                        synchronized (runIOLock) {
+                            runIOFlushScheduled = false;
+                        }
+                        flushRunOutput(false);
+                    }
+                }, 16L, TimeUnit.MILLISECONDS);
+            } catch (RejectedExecutionException ignored) {
+                synchronized (runIOLock) {
+                    runIOFlushScheduled = false;
+                }
+            }
+        }
+    }
+
+    public static void flushRunOutput() {
+        flushRunOutput(false);
+    }
+
+    public static void flushRunOutput(boolean forceEvenIfStopped) {
+        if (!isActive()) return;
+        synchronized (runIOFlushLock) {
+            String chunk = null;
+            synchronized (runIOLock) {
+                if (runIOBuf.length() == 0) {
+                    return;
+                }
+                if (stopRequested && !forceEvenIfStopped) {
+                    return;
+                }
+                chunk = runIOBuf.toString();
+                runIOBuf.setLength(0);
+                lastRunIOFlushNs = System.nanoTime();
+                runIOCharsInRun += chunk.length();
+            }
+            if (chunk != null && !chunk.isEmpty()) {
+                EventSink s = sink;
+                if (s != null) {
+                    Map<String, Object> ev = new LinkedHashMap<String, Object>();
+                    ev.put("event", "run_io");
+                    ev.put("text", chunk);
+                    s.emit(ev);
+                }
+            }
+        }
     }
 
     public static void emitClearRunIO() {
         if (!isActive()) return;
+        flushRunOutput(false);
         Map<String, Object> ev = new LinkedHashMap<String, Object>();
         ev.put("event", "clear_run_io");
         sink.emit(ev);
@@ -94,6 +234,7 @@ public final class BridgeIO {
         if (stopRequested) {
             throw new StoppedException();
         }
+        flushRunOutput(false);
         pending.put(reqId, queue);
         try {
             if (stopRequested) {
@@ -205,6 +346,9 @@ public final class BridgeIO {
 
     public static void cancelAllPending() {
         stopRequested = true;
+        synchronized (runIOLock) {
+            runIOLock.notifyAll();
+        }
         for (Map.Entry<Integer, BlockingQueue<DialogReply>> entry : pending.entrySet()) {
             entry.getValue().offer(new DialogReply(null, true, 2, true));
         }

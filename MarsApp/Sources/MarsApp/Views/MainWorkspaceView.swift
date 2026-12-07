@@ -39,6 +39,27 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
         vc.update(showBottom: showBottom, uiScale: uiScale)
     }
 
+    func sizeThatFits(
+        _ proposal: ProposedViewSize,
+        nsViewController: SplitController<Top, Bottom>,
+        context: Context
+    ) -> CGSize? {
+        let minHeight = nsViewController.minimumRequiredHeight
+        let width: CGFloat
+        if let proposedW = proposal.width {
+            width = proposedW.isFinite ? max(0, proposedW) : .infinity
+        } else {
+            width = 600
+        }
+        let height: CGFloat
+        if let proposedH = proposal.height {
+            height = proposedH.isFinite ? max(proposedH, minHeight) : .infinity
+        } else {
+            height = max(420, minHeight)
+        }
+        return CGSize(width: width, height: height)
+    }
+
     final class SplitController<T: View, B: View>: NSSplitViewController {
         private static var savedHeightKey: String { "mars.consoleDrawerHeight" }
 
@@ -50,9 +71,20 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
         private var didApplyInitialSplit = false
         private var isApplyingProgrammaticSplit = false
 
+        var minimumRequiredHeight: CGFloat {
+            if bottomItem.isCollapsed {
+                return topItem.minimumThickness
+            }
+            return topItem.minimumThickness + splitView.dividerThickness + bottomItem.minimumThickness
+        }
+
         init(top: T, bottom: B, showBottom: Bool, uiScale: CGFloat, initialTopFraction: CGFloat) {
             self.topHost = NSHostingController(rootView: top)
             self.bottomHost = NSHostingController(rootView: bottom)
+            // Prevent hosted SwiftUI views from publishing width-0 minHeight Auto Layout constraints
+            // (e.g. wrapping Text with fixedSize(vertical: true)) into the outer NavigationSplitView.
+            self.topHost.sizingOptions = []
+            self.bottomHost.sizingOptions = []
             self.topItem = NSSplitViewItem(viewController: topHost)
             self.bottomItem = NSSplitViewItem(viewController: bottomHost)
             self.initialFraction = initialTopFraction
@@ -145,8 +177,10 @@ struct ProportionalVSplitView<Top: View, Bottom: View>: NSViewControllerRepresen
 private struct BeginnerTipBannerView: View {
     @Bindable var workspace: MarsWorkspace
     let tip: MarsBeginnerTip
+    @Environment(\.controlActiveState) private var controlActiveState
 
     private var theme: MarsTheme { workspace.activeTheme }
+    private var s: CGFloat { workspace.uiScale }
 
     private var accent: Color {
         switch tip {
@@ -157,68 +191,43 @@ private struct BeginnerTipBannerView: View {
         }
     }
 
+    private var accentProminentForeground: Color {
+        controlActiveState == .inactive ? .primary : theme.accentButtonForegroundColor
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(accent.opacity(0.18))
-                Image(systemName: tip.symbol)
-                    .font(workspace.uiFont(12.5, weight: .semibold))
-                    .foregroundStyle(accent)
-            }
-            .frame(width: 26, height: 26)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 10) {
+                iconBadge
 
-            VStack(alignment: .leading, spacing: 2) {
+                textColumn
+                    .frame(minWidth: 260 * s, idealWidth: 360 * s, maxWidth: .infinity, alignment: .leading)
+
                 HStack(spacing: 6) {
-                    Text(tip.title)
-                        .font(workspace.uiFont(11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Text("Tip \(workspace.activeBeginnerTipShowIndex)/\(workspace.beginnerTipsMaxShows)")
-                        .font(workspace.uiFont(9.5, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(accent.opacity(0.14), in: Capsule())
+                    quickActionButtons
+                    turnOffTipsButton
+                    dismissButton
                 }
-
-                Text(tip.message)
-                    .font(workspace.uiFont(11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .fixedSize()
             }
 
-            Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 10) {
+                    iconBadge
 
-            HStack(spacing: 6) {
-                quickActionButtons
+                    textColumn
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                Button("Turn Off Tips") {
-                    workspace.disableBeginnerTips()
+                    dismissButton
                 }
-                .buttonStyle(.plain)
-                .font(workspace.uiFont(10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .help("Hide all beginner MIPS tips (re-enable anytime under Help → Show Beginner MIPS Tips)")
 
-                Button {
-                    workspace.dismissActiveBeginnerTip()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(workspace.uiFont(10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    quickActionButtons
+                    turnOffTipsButton
+                    Spacer(minLength: 0)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Dismiss Tip")
-                .help("Dismiss this tip")
+                .padding(.leading, 36)
             }
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
@@ -238,6 +247,72 @@ private struct BeginnerTipBannerView: View {
         }
     }
 
+    private var iconBadge: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(accent.opacity(0.18))
+            Image(systemName: tip.symbol)
+                .font(workspace.uiFont(12.5, weight: .semibold))
+                .foregroundStyle(accent)
+        }
+        .frame(width: 26, height: 26)
+    }
+
+    private var textColumn: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(tip.title)
+                    .font(workspace.uiFont(11.5, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Text("Tip \(workspace.activeBeginnerTipShowIndex)/\(workspace.beginnerTipsMaxShows)")
+                    .font(workspace.uiFont(9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .fixedSize()
+            }
+
+            Text(tip.message)
+                .font(workspace.uiFont(11))
+                .foregroundStyle(.secondary)
+                .lineLimit(4)
+                .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var turnOffTipsButton: some View {
+        Button("Turn Off Tips") {
+            workspace.disableBeginnerTips()
+        }
+        .buttonStyle(.plain)
+        .font(workspace.uiFont(10.5, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .help("Hide all beginner MIPS tips (re-enable anytime under Help → Show Beginner MIPS Tips)")
+    }
+
+    private var dismissButton: some View {
+        Button {
+            workspace.dismissActiveBeginnerTip()
+        } label: {
+            Image(systemName: "xmark")
+                .font(workspace.uiFont(10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Dismiss Tip")
+        .help("Dismiss this tip")
+    }
+
     @ViewBuilder
     private var quickActionButtons: some View {
         switch tip {
@@ -246,6 +321,7 @@ private struct BeginnerTipBannerView: View {
                 Task { await workspace.assembleActiveDocument() }
             } label: {
                 Label("Assemble", systemImage: "hammer.fill")
+                    .foregroundStyle(accentProminentForeground)
             }
             .buttonStyle(.borderedProminent)
             .tint(accent)
@@ -257,6 +333,7 @@ private struct BeginnerTipBannerView: View {
                 Task { await workspace.runProgram() }
             } label: {
                 Label("Run", systemImage: "play.fill")
+                    .foregroundStyle(accentProminentForeground)
             }
             .buttonStyle(.borderedProminent)
             .tint(accent)
@@ -408,7 +485,13 @@ private struct WorkspaceStatusBarView: View {
 
             Spacer(minLength: 8)
 
-            if !workspace.autoSaveStatusText.isEmpty {
+            if !workspace.formatStatusText.isEmpty {
+                Label(workspace.formatStatusText, systemImage: workspace.recentlyFormatted ? "checkmark.circle.fill" : "wand.and.stars")
+                    .font(workspace.uiFont(11, weight: .medium))
+                    .foregroundStyle(workspace.recentlyFormatted ? Color.green : theme.accentColor)
+                    .lineLimit(1)
+                    .layoutPriority(2)
+            } else if !workspace.autoSaveStatusText.isEmpty {
                 Label(workspace.autoSaveStatusText, systemImage: "checkmark.icloud")
                     .font(workspace.uiFont(11))
                     .foregroundStyle(.green)
@@ -1058,10 +1141,17 @@ public struct MainWorkspaceView: View {
                 workspace.submitInput(requestId: reqId, value: nil, cancelled: true)
             }
         }) { req in
-            SyscallPopupInputSheet(request: req) { val, cancelled in
-                pendingPopupInputId = nil
-                workspace.submitInput(requestId: req.requestId, value: val, cancelled: cancelled)
-            }
+            SyscallPopupInputSheet(
+                request: req,
+                onSubmit: { val, cancelled in
+                    pendingPopupInputId = nil
+                    workspace.submitInput(requestId: req.requestId, value: val, cancelled: cancelled)
+                },
+                onStop: {
+                    pendingPopupInputId = nil
+                    Task { await workspace.stopExecution() }
+                }
+            )
             .onAppear {
                 pendingPopupInputId = req.requestId
             }
@@ -1074,10 +1164,17 @@ public struct MainWorkspaceView: View {
                 workspace.submitDialog(requestId: reqId, value: nil, cancelled: true, buttonIndex: 2)
             }
         }) { req in
-            SyscallDialogSheet(request: req) { val, cancelled, btn in
-                pendingDialogId = nil
-                workspace.submitDialog(requestId: req.requestId, value: val, cancelled: cancelled, buttonIndex: btn)
-            }
+            SyscallDialogSheet(
+                request: req,
+                onReply: { val, cancelled, btn in
+                    pendingDialogId = nil
+                    workspace.submitDialog(requestId: req.requestId, value: val, cancelled: cancelled, buttonIndex: btn)
+                },
+                onStop: {
+                    pendingDialogId = nil
+                    Task { await workspace.stopExecution() }
+                }
+            )
             .onAppear {
                 pendingDialogId = req.requestId
             }

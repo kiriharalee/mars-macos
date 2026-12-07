@@ -170,8 +170,14 @@ final class MarsAppDelegate: NSObject, NSApplicationDelegate {
             }
 
             let handled = MainActor.assumeIsolated { () -> Bool in
-                guard NSApp.modalWindow == nil else { return false }
                 let ws = MarsWorkspace.shared
+                if Int(scalar) == NSF11FunctionKey {
+                    let isFilePanelModal = (NSApp.modalWindow is NSOpenPanel) || (NSApp.modalWindow is NSSavePanel)
+                    guard !isFilePanelModal, ws.hasPendingStop else { return false }
+                    Task { await ws.stopExecution() }
+                    return true
+                }
+                guard NSApp.modalWindow == nil else { return false }
                 switch Int(scalar) {
                 case NSF1FunctionKey:
                     MarsWindowRegistry.shared.openHelpWindowAction?()
@@ -199,10 +205,6 @@ final class MarsAppDelegate: NSObject, NSApplicationDelegate {
                 case NSF9FunctionKey:
                     guard ws.executionState.running else { return false }
                     Task { await ws.pauseExecution() }
-                    return true
-                case NSF11FunctionKey:
-                    guard ws.hasPendingStop else { return false }
-                    Task { await ws.stopExecution() }
                     return true
                 case NSF12FunctionKey:
                     guard ws.executionState.assembled, !ws.executionState.running, !ws.isSimulatorCommandInFlight else {
@@ -373,6 +375,12 @@ struct MarsMacApp: App {
                     NotificationCenter.default.post(name: .marsOutdentSelection, object: nil)
                 }
                 .keyboardShortcut("[", modifiers: .command)
+                .disabled(workspace.activeDocument == nil || workspace.mode != .edit || workspace.executionState.running)
+
+                Button("Format Code") {
+                    workspace.requestFormatActiveDocument()
+                }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(workspace.activeDocument == nil || workspace.mode != .edit || workspace.executionState.running)
 
                 Divider()
