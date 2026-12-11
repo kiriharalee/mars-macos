@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <g transform="translate(256 256) scale(0.82765) translate(-256 -256)">
+    <circle id="mars" cx="256" cy="94" r="39" fill="#FF613D"/>
+  </g>
+</svg>

@@ -79,13 +79,12 @@ open -a MARS
 ./scripts/build_app.sh
 ```
 
-The build script runs five automated steps:
+The build script runs four steps.
 
-1. **App Icon** — Runs `scripts/generate_icon.swift` to generate the 3-layer Liquid Glass `AppIcon.icon` and Retina `AppIcon.icns`.
-2. **Java Backend** — Runs `backend/build_backend.sh`, which clones `dpetersanderson/MARS` (if not present), downloads Eclipse ECJ (`3.26.0`) to compile the Java 8 JSON-RPC bridge (`MarsBridge`) and I/O hooks (using system Java or auto-downloading cached Temurin 21), and packages `MarsApp/Resources/mars-backend.jar`.
-3. **Bundled OpenJDK 21 Runtime** — Runs `scripts/build_runtime.sh`, which caches Eclipse Temurin 21 LTS (`arm64` macOS) in `.build-tools/temurin-jdk-21-arm64/`, inspects `mars-backend.jar` with `jdeps`, and builds a stripped ~49 MB custom runtime image with `jlink` (`java.base`, `java.desktop`, `java.prefs`, `java.xml`, `java.logging`, `java.datatransfer`) at `MarsApp/Resources/runtime` (cached for fast incremental builds; pass `--force` to rebuild).
-4. **Native Swift App** — Compiles `MarsApp` in release mode strictly for `arm64` (`swift build -c release --arch arm64`).
-5. **Bundle & Sign** — Assembles `dist/MARS.app` with `mars-backend.jar` and `Contents/Resources/runtime`, strips the native binary, writes `Info.plist`, and ad-hoc signs nested runtime Mach-O binaries, `Contents/MacOS/MARS`, and `MARS.app` inside-out.
+1. **Java Backend** — Runs `backend/build_backend.sh`, which clones `dpetersanderson/MARS` (if not present), downloads Eclipse ECJ (`3.26.0`) to compile the Java 8 JSON-RPC bridge (`MarsBridge`) and I/O hooks (using system Java or auto-downloading cached Temurin 21), and packages `MarsApp/Resources/mars-backend.jar`.
+2. **Bundled OpenJDK 21 Runtime** — Runs `scripts/build_runtime.sh`, which caches Eclipse Temurin 21 LTS (`arm64` macOS) in `.build-tools/temurin-jdk-21-arm64/`, inspects `mars-backend.jar` with `jdeps`, and builds a stripped ~49 MB custom runtime image with `jlink` (`java.base`, `java.desktop`, `java.prefs`, `java.xml`, `java.logging`, `java.datatransfer`) at `MarsApp/Resources/runtime` (cached for fast incremental builds; pass `--force` to rebuild).
+3. **Native Swift App** — Compiles `MarsApp` in release mode strictly for `arm64` (`swift build -c release --arch arm64`).
+4. **Bundle & Sign** — Assembles `dist/MARS.app` with the Apex icon (`AppIcon.icon` and `AppIcon.icns`), `mars-backend.jar`, and `Contents/Resources/runtime`, strips the native binary, writes `Info.plist`, and ad-hoc signs nested runtime Mach-O binaries, `Contents/MacOS/MARS`, and `MARS.app` inside-out.
 
 ### Create a Distributable `.dmg` Installer
 

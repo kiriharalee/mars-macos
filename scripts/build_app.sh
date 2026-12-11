@@ -6,21 +6,18 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/MARS.app"
 CONTENTS="$APP_BUNDLE/Contents"
 
-echo "=== 1/5 Generating macOS Liquid Glass AppIcon ==="
-swift "$ROOT_DIR/scripts/generate_icon.swift" "$ROOT_DIR"
-
-echo "=== 2/5 Building MARS 4.5 Java Backend (mars-backend.jar) ==="
+echo "=== 1/4 Building MARS 4.5 Java Backend (mars-backend.jar) ==="
 "$ROOT_DIR/backend/build_backend.sh"
 
-echo "=== 3/5 Building Self-Contained Apple Silicon OpenJDK 21 Runtime ==="
+echo "=== 2/4 Building Self-Contained Apple Silicon OpenJDK 21 Runtime ==="
 "$ROOT_DIR/scripts/build_runtime.sh"
 
-echo "=== 4/5 Building Native Apple Silicon (arm64) SwiftUI Liquid Glass App (Release) ==="
+echo "=== 3/4 Building Native Apple Silicon (arm64) SwiftUI Liquid Glass App (Release) ==="
 cd "$ROOT_DIR/MarsApp"
 swift build -c release --arch arm64
 BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)/MarsApp"
 
-echo "=== 5/5 Packaging $APP_BUNDLE ==="
+echo "=== 4/4 Packaging $APP_BUNDLE ==="
 rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 

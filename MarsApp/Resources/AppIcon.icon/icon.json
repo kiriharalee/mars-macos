@@ -1,0 +1,28 @@
+{
+  "fill" : {
+    "solid" : "srgb:0.09804,0.10196,0.12549,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Monogram.svg",
+          "name" : "Apex"
+        }
+      ]
+    },
+    {
+      "layers" : [
+        {
+          "glass" : false,
+          "image-name" : "Mars.svg",
+          "name" : "Mars"
+        }
+      ]
+    }
+  ],
+  "supported-platforms" : {
+    "squares" : "shared"
+  }
+}

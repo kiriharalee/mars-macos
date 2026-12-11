@@ -10,9 +10,9 @@ This document outlines the repository structure, how the native macOS UI communi
 | --- | --- |
 | [`MarsApp/`](../MarsApp/) | Native Apple Silicon (`arm64`) SwiftUI + AppKit macOS 26+ application: Liquid Glass navigation/controls, custom 120Hz ProMotion MIPS editor, Smart IDE static analyzer, Execute debugger, Registers Inspector, Interactive First-Launch Tour, Settings, Help Reference, and native Hardware Tools. |
 | [`backend/`](../backend/) | Thin Java 8 JSON-RPC bridge (`MarsBridge`) and MARS I/O + Dialog syscall hooks (`BridgeIO`, `SystemIO`, `Syscall*Dialog*`) that wrap upstream `dpetersanderson/MARS` into `mars-backend.jar`. |
-| [`scripts/`](../scripts/) | Build and verification automation: 3-layer Liquid Glass icon generator (`generate_icon.swift`), `.app` bundle builder (`build_app.sh`), drag-to-Applications DMG creator (`create_dmg.sh`), one-command installer (`install.sh`), and end-to-end backend test suite (`verify_backend.py`). |
+| [`scripts/`](../scripts/) | Build and verification scripts include the `.app` bundle builder (`build_app.sh`), drag-to-Applications DMG creator (`create_dmg.sh`), one-command installer (`install.sh`), and end-to-end backend test suite (`verify_backend.py`). |
 | [`docs/`](./) | User and technical documentation, including [`apple-macos-design-guidelines/`](./apple-macos-design-guidelines/README.md) (official Apple macOS HIG and Adopting Liquid Glass reference docs). |
-| [`assets/icon/`](../assets/icon/) | High-resolution Liquid Glass app icon preview (`AppIcon-1024.png`). |
+| [`assets/icon/`](../assets/icon/) | Apex preview (`AppIcon-1024.png`). The macOS build uses `MarsApp/Resources/AppIcon.icns` and `AppIcon.icon`. Windows embeds `windows/mars.ico`. |
 | `MARS/` *(auto-cloned)* | Upstream [`dpetersanderson/MARS`](https://github.com/dpetersanderson/MARS) checkout, automatically cloned on first build and gitignored from this repository. |
 
 ---
@@ -43,7 +43,7 @@ This document outlines the repository structure, how the native macOS UI communi
   - Grouped Liquid Glass toolbar clusters separated with `ToolbarSpacer(.fixed)`
   - Trailing `.inspector` panel for the Registers Inspector
   - Native scroll-edge effects, sheets, and popovers
-  - 3-layer Liquid Glass app icon packaged as both `AppIcon.icon` and Retina `AppIcon.icns`
+  - Apex app icon packaged as both `AppIcon.icon` and Retina `AppIcon.icns`
 - See [`docs/apple-macos-design-guidelines/README.md`](./apple-macos-design-guidelines/README.md) for the exact Apple HIG principles applied across the UI.
 
 ### MARS 4.5 Java Bridge (`backend/`)

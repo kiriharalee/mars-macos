@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+  <g transform="translate(256 256) scale(0.82765) translate(-256 -256)">
+    <path id="monogram" fill="#F6F3E9" d="M20 401 116 137C132 93 190 93 207 137L256 264 305 137C322 93 380 93 396 137L492 401H395L350 260 298 401H214L162 260 117 401Z"/>
+  </g>
+</svg>
