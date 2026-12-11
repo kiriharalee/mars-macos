@@ -1,0 +1,43 @@
+name: Windows
+on:
+  workflow_dispatch:
+  push:
+    paths: ['windows/**', 'backend/**', 'scripts/verify_backend.py', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            windows/target/release
+            .build-tools/scintilla
+          key: windows-msvc-v1-${{ hashFiles('windows/Cargo.lock') }}
+      - name: Compile, test and package
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          ./windows/build.ps1
+      - name: Exercise packaged app and capture its windows
+        run: ./windows/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-x64
+          path: |
+            dist/MARS-Windows-x64.zip
+            dist/screenshots/*.png
+          if-no-files-found: warn

@@ -38,3 +38,6 @@ assets/icon/AppIcon.iconset/
 *.mobileprovision
 *.secret
 *.secret.*
+
+/windows/target/
+/windows/mars.res
