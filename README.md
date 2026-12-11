@@ -1,16 +1,17 @@
 <p align="center">
-  <img src="assets/icon/AppIcon-1024.png" width="128" height="128" alt="MARS for macOS App Icon">
+  <img src="assets/icon/AppIcon-1024.png" width="128" height="128" alt="MARS app icon">
 </p>
 
-<h1 align="center">MARS for macOS</h1>
+<h1 align="center">MARS for macOS and Windows</h1>
 
 <p align="center">
-  A native Apple Silicon macOS redesign of <strong>MARS 4.5</strong> (MIPS Assembler &amp; Runtime Simulator),<br>
-  built with SwiftUI &amp; Liquid Glass on top of the official MARS 4.5 engine.
+  <strong>MARS 4.5</strong> · MIPS Assembler &amp; Runtime Simulator<br>
+  Rust and Native Shell on Windows · SwiftUI and Liquid Glass on Apple Silicon
 </p>
 
 <p align="center">
   <a href="https://github.com/kiriharalee/mars-macos/releases/latest"><img src="https://img.shields.io/github/v/release/kiriharalee/mars-macos?style=flat-square&label=Release&color=FF5A36" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square" alt="Windows x64">
   <img src="https://img.shields.io/badge/macOS-26%2B-000000?style=flat-square&logo=apple" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-0071E3?style=flat-square" alt="Apple Silicon">
   <img src="https://img.shields.io/badge/Zero%20Dependencies-Bundled%20JRE-5E5CE6?style=flat-square" alt="Zero Dependencies">
@@ -19,6 +20,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/MARS-Windows-x64.zip"><img src="https://img.shields.io/badge/Download-Windows%20x64%20ZIP-0078D4?style=for-the-badge" alt="Download MARS for Windows x64"></a>
   <a href="https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg"><img src="https://img.shields.io/badge/Download-MARS--macOS.dmg-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download MARS-macOS.dmg"></a>
 </p>
 
@@ -33,6 +35,16 @@
 ---
 
 ## Install
+
+### Windows x64
+
+[Download the Windows ZIP](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/MARS-Windows-x64.zip), choose **Extract All**, and launch **MARS.exe** inside the extracted folder. The runtime is included. Keep the folder together. This build is unsigned.
+
+[Windows guide and shortcuts](docs/WINDOWS.md) · [Windows screenshots](docs/WINDOWS-GALLERY.md)
+
+[![MARS on Windows showing the Fibonacci debugger](docs/windows/Output.png)](docs/WINDOWS-GALLERY.md)
+
+### macOS
 
 **Requirements:** Apple Silicon Mac (`arm64`) · macOS 26+ · **No Java installation required** (OpenJDK 21 runtime is bundled)
 
@@ -72,6 +84,8 @@ Want to build a `.dmg` installer, inspect the bundled runtime, or run the test s
 
 ## Highlights
 
+The following sections describe the macOS application. See the [Windows guide](docs/WINDOWS.md) for the Windows controls and build process.
+
 - **Zero Dependencies** — Ships with a stripped, self-contained Apple Silicon OpenJDK 21 runtime (`jlink`) inside `MARS.app`, so it runs out of the box on Macs that have never installed Java.
 - **100% MARS 4.5 Compatible** — Powered directly by the official [`dpetersanderson/MARS`](https://github.com/dpetersanderson/MARS) engine, so every instruction, macro, syscall, memory map, dump format, and classic tool works identically.
 - **Native Liquid Glass Design & Theme Studio** — Built natively in SwiftUI + AppKit for macOS 26+ on Apple Silicon, with 7 built-in dark themes, a live **Theme Studio** to customize or create your own themes, monospace font support, and global UI scaling (`85%–150%`).
@@ -101,6 +115,7 @@ Despite bundling its own Apple Silicon Java 21 runtime for true zero-dependency 
 
 | Guide | What's inside |
 | --- | --- |
+| **[Windows guide](docs/WINDOWS.md)** | Portable installation, keyboard shortcuts, preferences, native Rust UI and build instructions |
 | **[Install & Build Guide](docs/INSTALL.md)** | Zero-dependency requirements, bundled OpenJDK 21 runtime, building `MARS.app`, creating `MARS-macOS.dmg`, tests, and troubleshooting |
 | **[Features & Shortcuts](docs/FEATURES.md)** | Full breakdown of the editor, themes, cursor effects, debugger, syscalls, tools, settings, and keyboard shortcuts |
 | **[Architecture & Performance](docs/ARCHITECTURE.md)** | Repository layout, SwiftUI ↔ MARS 4.5 Java bridge, and Apple Silicon performance engineering |
