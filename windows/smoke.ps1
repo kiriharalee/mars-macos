@@ -109,13 +109,16 @@ try {
     [Windows.Forms.SendKeys]::SendWait('123{ENTER}')
     CommandId 5000
     [Windows.Forms.SendKeys]::SendWait('0x41424344{ENTER}')
-    CommandId 68
+    CommandId 291
     Snapshot Inspector
     CommandId 121
     Snapshot FloatingPointRegisters
+    CommandId 122
+    Snapshot ExceptionRegisters
     CommandId 120
-    CommandId 68
-    CommandId 68
+    CommandId 292
+    Snapshot Ascii
+    CommandId 290
     CommandId 51
     Snapshot Statistics
     CommandId 52

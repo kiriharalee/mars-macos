@@ -1,5 +1,15 @@
 use super::*;
 
+impl Page {
+    pub(super) fn has_console(self) -> bool {
+        matches!(self, Page::Edit | Page::Execute)
+    }
+
+    pub(super) fn has_inspector(self, width: i32) -> bool {
+        self == Page::Edit || (self == Page::Execute && width >= 950)
+    }
+}
+
 impl Panel {
     fn group(&mut self, x: i32, w: i32) {
         self.surface([x, 37, w, 38], self.raised, 12, mix(self.raised, WHITE, 10));
@@ -78,7 +88,7 @@ impl Panel {
                 idle && s.ready,
             ),
             (RUN, Icon::Play, "Run", "Run  F5", 78, idle && s.ready),
-            (STEP, Icon::Step, "Step", "Step  F7", 78, idle),
+            (STEP, Icon::Step, "Step", "Step  F7", 78, idle && s.ready),
             (
                 BACK,
                 Icon::Back,
@@ -146,15 +156,28 @@ impl Panel {
         )
         .radius = 10;
         self.group(w - 120, 108);
-        for (i, (icon, tip, id, active)) in [
+        for (i, (icon, tip, id, available, selected)) in [
             (
                 Icon::LeftPane,
                 "Explorer",
                 44,
-                s.sidebar && s.page == Page::Edit,
+                s.page == Page::Edit,
+                s.sidebar,
             ),
-            (Icon::BottomPane, "Console  Ctrl+J", 43, s.console),
-            (Icon::RightPane, "Registers  Ctrl+I", 42, s.regs_visible),
+            (
+                Icon::BottomPane,
+                "Console  Ctrl+J",
+                43,
+                s.page.has_console(),
+                s.console,
+            ),
+            (
+                Icon::RightPane,
+                "Registers  Ctrl+I",
+                42,
+                s.page.has_inspector(w),
+                s.regs_visible,
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -164,9 +187,15 @@ impl Panel {
                 icon,
                 "",
                 tip,
-                id,
-                if active { WHITE } else { MUTED },
-                if active {
+                if available { id } else { 0 },
+                if !available {
+                    mix(self.raised, MUTED, 53)
+                } else if selected {
+                    WHITE
+                } else {
+                    MUTED
+                },
+                if available && selected {
                     mix(self.raised, WHITE, 10)
                 } else {
                     0
@@ -216,9 +245,9 @@ impl Panel {
         self.rule(left, Y + 35, width);
         let compact = width < 464;
         let tools = if compact { 80 } else { 194 };
-        let max_tabs = ((width - tools - 66) / 154).max(1) as usize;
+        let max_tabs = ((width - tools - 66) / 162).max(1) as usize;
         let start = (s.tab + 1).saturating_sub(max_tabs);
-        let tab_width = ((width - tools - 66) / max_tabs as i32).min(168);
+        let tab_width = ((width - tools - 66) / max_tabs.min(s.docs.len()) as i32).min(168);
         let mut x = left;
         for (i, d) in s.docs.iter().enumerate().skip(start).take(max_tabs) {
             let active = i == s.tab;
@@ -405,5 +434,56 @@ impl Panel {
             MUTED,
             0,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toolbar(page: Page, width: i32, running: bool) -> Vec<Cell> {
+        let mut s = State {
+            page,
+            running,
+            ready: true,
+            ..Default::default()
+        };
+        s.init_settings(&json!({}));
+        let mut panel = Panel::new(&s);
+        panel.toolbar(&s, width);
+        panel.cells.into_iter().filter(|c| c.action != 0).collect()
+    }
+
+    #[test]
+    fn buttons_fit_at_the_minimum_width_and_on_both_sides_of_breakpoints() {
+        for width in [840, 949, 950, 1039, 1040, 1424] {
+            let cells = toolbar(Page::Edit, width, false);
+            for (i, c) in cells.iter().enumerate() {
+                let [x, y, w, h] = c.bounds;
+                assert!(x >= 0 && y >= 0 && x + w <= width && y + h <= Y);
+                assert!(!c.label.is_empty() || !c.tip.is_empty());
+                for other in &cells[..i] {
+                    let [l, t, a, b] = other.bounds;
+                    assert!(
+                        x >= l + a || l >= x + w || y >= t + b || t >= y + h,
+                        "Overlapping controls {} and {} at width {width}",
+                        c.action,
+                        other.action
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn controls_follow_the_running_program_and_available_panels() {
+        let has = |cells: &[Cell], id| cells.iter().any(|c| c.action == id);
+        let editing = toolbar(Page::Edit, 840, false);
+        assert!(has(&editing, ASSEMBLE) && has(&editing, RUN) && !has(&editing, 35));
+        let running = toolbar(Page::Execute, 949, true);
+        assert!(has(&running, 34) && has(&running, 35) && !has(&running, ASSEMBLE));
+        assert!(!has(&running, 42) && !has(&running, 44));
+        assert!(has(&toolbar(Page::Execute, 950, false), 42));
+        assert!(!has(&toolbar(Page::Tour, 1424, false), 43));
     }
 }

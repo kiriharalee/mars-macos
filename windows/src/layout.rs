@@ -194,16 +194,7 @@ impl Workspace {
                 SetWindowTextW(self.host, wide(&title).as_ptr());
             }
         }
-        let full = matches!(
-            s.page,
-            Page::Appearance
-                | Page::Reference
-                | Page::Analysis
-                | Page::Hardware
-                | Page::Tour
-                | Page::Studio
-        );
-        let inspector = s.regs_visible && !full && (w >= 950 || s.page == Page::Edit);
+        let inspector = s.regs_visible && s.page.has_inspector(w);
         let right = w - if inspector {
             if w >= 1180 {
                 292
@@ -218,9 +209,22 @@ impl Workspace {
         } else {
             0
         };
-        let console = (s.console && !full) || s.task != 0;
+        let task = s.task != 0;
+        let console = (s.console && s.page.has_console()) || task;
+        // The window can limit UI zoom independently of the editor's point size.
+        let prompt_height = if task {
+            let line = (self.input.get(SCI_TEXTHEIGHT) as f32 / s.scale).ceil() as i32;
+            line.max(26) + 10
+        } else {
+            0
+        };
         let floor = h - 28;
-        let bottom = floor - if console { (h / 5).clamp(120, 208) } else { 0 };
+        let bottom = floor
+            - if console {
+                (h / 5).clamp(120, 208).max(84 + prompt_height)
+            } else {
+                0
+            };
         s.reg_x = right;
         s.body_left = left;
         p.fill(0, 0, w, h, bg);
@@ -259,8 +263,9 @@ impl Workspace {
                 p.tool([x, bottom + 4, 32, 28], icon, "", tip, id, MUTED, 0)
                     .icon_size = if id == 43 { 14 } else { 16 };
             }
-            if s.task != 0 {
-                p.fill(0, floor - 36, right, 36, p.tint);
+            if task {
+                let row = floor - prompt_height;
+                p.fill(0, row, right, prompt_height, p.tint);
                 if matches!(s.task, 65..=67) {
                     if let Some(n) = source::number(&self.input.value()) {
                         p.label(
@@ -276,16 +281,16 @@ impl Workspace {
                         );
                     }
                 }
-                p.label(12, floor - 36, 171, 36, &s.prompt, accent, 1, 13, 0);
-                p.btn(right - 134, floor - 32, 62, 28, "Enter", 91, bg, accent);
-                p.btn(right - 70, floor - 32, 67, 28, "Cancel", 92, WHITE, 0);
+                p.label(12, row, 171, prompt_height, &s.prompt, accent, 1, 13, 0);
+                let button_y = row + (prompt_height - 28) / 2;
+                p.btn(right - 134, button_y, 62, 28, "Enter", 91, bg, accent);
+                p.btn(right - 70, button_y, 67, 28, "Cancel", 92, WHITE, 0);
             }
         }
         p.flush(&mut f, 4);
         p.status_bar(s, w, floor);
         p.flush(&mut f, 5);
         let _ = self.tx.force_send(f);
-        let task = s.task != 0;
         let io = s.io as usize;
         let edit = s.page == Page::Edit;
         let tab = s.tab;
@@ -304,12 +309,21 @@ impl Workspace {
                     0,
                     bottom + 44,
                     right - 1,
-                    floor - bottom - if task { 82 } else { 45 },
+                    floor - bottom - prompt_height - 45,
                 ],
                 console && n == io,
             );
         }
-        self.resize(self.input, [184, floor - 31, right - 325, 26], task);
+        self.resize(
+            self.input,
+            [
+                184,
+                floor - prompt_height + 5,
+                right - 325,
+                prompt_height - 10,
+            ],
+            task,
+        );
         unsafe {
             if task && GetFocus() != self.input.0 {
                 SetFocus(self.input.0);
@@ -399,11 +413,12 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
         }
         y += 30;
     }
-    let vx = if s.bank == 0 { w - 106 } else { x + 94 };
+    let vx = if s.bank == 1 { x + 94 } else { w - 106 };
+    let number_x = if s.bank == 2 { vx - 30 } else { x + 66 };
     p.fill(x + 1, y, width - 1, 25, mix(p.bar, WHITE, 3));
     p.rule(x, y, width);
     p.caption(x + 13, y, 52, "Name");
-    p.caption(x + 71, y, 18, "#");
+    p.caption(number_x + 5, y, 18, "#");
     if s.bank == 0 {
         p.caption(x + 93, y, 60, "Role");
     }
@@ -511,7 +526,7 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
         p.label(
             x + 13,
             y,
-            51,
+            number_x - x - 15,
             rh,
             strv(&r["name"]),
             if hot { highlight } else { WHITE },
@@ -519,7 +534,7 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
             14,
             cmd,
         );
-        p.label(x + 66, y, 25, rh, format!("{n:>2}"), DIM, 2, 13, 0);
+        p.label(number_x, y, 25, rh, format!("{n:>2}"), DIM, 2, 13, 0);
         if s.bank == 0 {
             p.label(x + 93, y, vx - x - 93, rh, roles[n], MUTED, 0, 12, 0);
         }

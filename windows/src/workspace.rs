@@ -244,7 +244,12 @@ impl Workspace {
         // Older DWM versions keep the native dark title bar.
         let caption = s.color("surface").swap_bytes() >> 8;
         unsafe {
-            DwmSetWindowAttribute(self.host, 35, &caption as *const _ as _, 4);
+            DwmSetWindowAttribute(
+                self.host,
+                DWMWA_CAPTION_COLOR as u32,
+                &caption as *const _ as _,
+                4,
+            );
         }
         let font = s.options["typeface"].as_str().unwrap_or(FONTS[s.font]);
         let color = |key: &str| s.color(key);

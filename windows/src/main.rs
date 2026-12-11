@@ -16,7 +16,10 @@ use windows_sys::{
     core::w,
     Win32::{
         Foundation::*,
-        Graphics::{Dwm::DwmSetWindowAttribute, Gdi::*},
+        Graphics::{
+            Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE},
+            Gdi::*,
+        },
         System::{LibraryLoader::GetModuleHandleW, Ole::*},
         UI::{HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
     },
@@ -129,7 +132,12 @@ unsafe fn run() -> Result<(), String> {
     if hwnd.is_null() {
         return Err(std::io::Error::last_os_error().to_string());
     }
-    DwmSetWindowAttribute(hwnd, 20, &1i32 as *const _ as _, 4);
+    DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+        &1i32 as *const _ as _,
+        4,
+    );
     let (surface, tx) = shell::attach(hwnd as usize)?;
     let home = std::env::current_exe()
         .map_err(|e| e.to_string())?
