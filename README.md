@@ -5,8 +5,8 @@
 <h1 align="center">MARS for macOS and Windows</h1>
 
 <p align="center">
-  <strong>MARS 4.5</strong> · MIPS Assembler &amp; Runtime Simulator<br>
-  Rust and Native Shell on Windows · SwiftUI and Liquid Glass on Apple Silicon
+  Write, assemble and debug MIPS programs with the MARS 4.5 engine.<br>
+  Native apps for Windows x64 and Apple Silicon Macs. Both include a Java runtime.
 </p>
 
 <p align="center">
@@ -20,11 +20,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/MARS-Windows-x64.zip"><img src="https://img.shields.io/badge/Download-Windows%20x64%20ZIP-0078D4?style=for-the-badge" alt="Download MARS for Windows x64"></a>
+  <a href="https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-Windows-x64.zip"><img src="https://img.shields.io/badge/Download-Windows%20x64%20ZIP-0078D4?style=for-the-badge" alt="Download MARS for Windows x64"></a>
   <a href="https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg"><img src="https://img.shields.io/badge/Download-MARS--macOS.dmg-0071E3?style=for-the-badge&logo=apple&logoColor=white" alt="Download MARS-macOS.dmg"></a>
 </p>
 
 <p align="center">
+  <a href="#windows-visual-refresh">Windows visual refresh</a> ·
   <a href="#install">Install</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#lightweight-by-design">Lightweight by Design</a> ·
@@ -34,15 +35,25 @@
 
 ---
 
+## Windows visual refresh
+
+[![MARS for Windows stepping through Fibonacci.asm, with the current instruction and changed registers highlighted](docs/windows/Step.png)](docs/WINDOWS-GALLERY.md)
+
+**[v4.5.4](https://github.com/kiriharalee/mars-macos/releases/tag/v4.5.4)** brings the graphite and warm orange colors of Martian Obsidian to Windows. The toolbar groups Assemble, Run and stepping controls together. Hover over a run control to see its shortcut. Use the three pane buttons at the top right to show or hide Explorer, the console and Registers.
+
+In the default theme, the orange row in Execute marks the program counter. Green highlights show changed registers, and blue marks the last memory write. Switch between Hex, Decimal and ASCII directly above the data segment.
+
+[See the editor, quick tour and themes](docs/WINDOWS-GALLERY.md) · [Windows shortcuts](docs/WINDOWS.md) · [Download checksums](https://github.com/kiriharalee/mars-macos/releases/latest/download/SHA256SUMS.txt)
+
 ## Install
 
 ### Windows x64
 
-[Download the Windows ZIP](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/MARS-Windows-x64.zip), choose **Extract All**, and launch **MARS.exe** inside the extracted folder. The runtime is included. Keep the folder together. This build is unsigned.
+[Download the Windows ZIP](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-Windows-x64.zip), choose **Extract All**, and launch **MARS.exe** inside the extracted folder. The runtime is included. Keep the folder together. This build is unsigned.
 
-[Windows guide and shortcuts](docs/WINDOWS.md) · [Windows screenshots](docs/WINDOWS-GALLERY.md)
+**Try it out.** Choose **File → New from template → Fibonacci.asm**. Press **F3** to assemble, **F7** to step forward, and **F8** to step back. Press **F5** to run the program and read the sequence in **Run I/O**.
 
-[![MARS on Windows showing the Fibonacci debugger](docs/windows/Output.png)](docs/WINDOWS-GALLERY.md)
+[Windows installation and build guide](docs/WINDOWS.md)
 
 ### macOS
 
@@ -84,21 +95,19 @@ Want to build a `.dmg` installer, inspect the bundled runtime, or run the test s
 
 ## Highlights
 
-The following sections describe the macOS application. See the [Windows guide](docs/WINDOWS.md) for the Windows controls and build process.
+Both apps use the original [MARS 4.5 assembler and simulator](https://github.com/dpetersanderson/MARS). You can work in multiple tabs, set breakpoints, inspect integer and floating-point registers, and step back through a program. Both include a searchable instruction reference, hardware tools, seven built-in dark themes and Theme Studio.
 
-- **Zero Dependencies** — Ships with a stripped, self-contained Apple Silicon OpenJDK 21 runtime (`jlink`) inside `MARS.app`, so it runs out of the box on Macs that have never installed Java.
-- **100% MARS 4.5 Compatible** — Powered directly by the official [`dpetersanderson/MARS`](https://github.com/dpetersanderson/MARS) engine, so every instruction, macro, syscall, memory map, dump format, and classic tool works identically.
-- **Native Liquid Glass Design & Theme Studio** — Built natively in SwiftUI + AppKit for macOS 26+ on Apple Silicon, with 7 built-in dark themes, a live **Theme Studio** to customize or create your own themes, monospace font support, and global UI scaling (`85%–150%`).
-- **Smart MIPS Editor** — Incremental syntax highlighting, classic caret-anchored inline autocomplete (`Tab` accepts immediately), multi-tab editing with preserved undo/scroll state, Auto-Save, and real-time static bug detection with 1-click Quick Fixes (plus an Original MARS mode with zero squiggles).
-- **Complete Visual Debugger** — Disassembly with breakpoints, step & backstep execution, live Data Segment hex/ASCII grid, Symbol Table, and a full Registers Inspector (GPR, CP1, CP0).
-- **Hardware Tools & Built-in Reference** — Native Bitmap Display, MMIO Keyboard & Display, Digital Lab Sim, IEEE 754 inspector, Cache & Instruction telemetry, classic MARS tools, and searchable MIPS documentation.
-- **First-Launch Quick Tour** — Interactive walkthrough on first launch (replayable anytime via `Help → Welcome & Quick Tour`).
-
----
+| | Windows | macOS |
+| --- | --- | --- |
+| Interface | Rust, Native Shell, Direct2D and Scintilla | SwiftUI, AppKit and Liquid Glass |
+| Editor | MIPS completion, diagnostics, quick fixes and formatting | Incremental highlighting, inline completion, diagnostics and quick fixes |
+| Debugger | Text and data segments, registers, labels and Run I/O | Disassembly, memory grid, register inspector and console drawer |
+| Tools | Bitmap display, digital lab, MMIO, IEEE 754 and cache statistics | Bitmap display, digital lab, MMIO, IEEE 754 and cache statistics |
+| Learn more | [Windows guide](docs/WINDOWS.md) | [macOS features and shortcuts](docs/FEATURES.md) |
 
 ## Lightweight by Design
 
-Despite bundling its own Apple Silicon Java 21 runtime for true zero-dependency installation, **MARS for macOS** stays dramatically lighter than Electron/web-based editors and uses **zero third-party Swift packages**—only native Apple frameworks (SwiftUI, AppKit, and QuartzCore).
+Both apps bundle a stripped Java 21 runtime. The Windows build uses a native Rust interface with no WebView. The macOS build uses SwiftUI, AppKit and QuartzCore with no external Swift packages. The measurements below are for macOS.
 
 | Metric | Measured Footprint | How it stays this light |
 | --- | --- | --- |

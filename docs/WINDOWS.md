@@ -1,6 +1,6 @@
 # MARS for Windows
 
-[Download MARS for Windows x64](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/MARS-Windows-x64.zip) · [Windows screenshots](WINDOWS-GALLERY.md) · [Release checksums](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.3/SHA256SUMS.txt)
+[Download MARS for Windows x64](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.4/MARS-Windows-x64.zip) · [Windows screenshots](WINDOWS-GALLERY.md) · [Release checksums](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.4/SHA256SUMS.txt)
 
 ## Install and run
 
@@ -15,6 +15,12 @@ Get-FileHash .\MARS-Windows-x64.zip -Algorithm SHA256
 ```
 
 To update, close MARS, extract the newer release into a new folder and start it. Save your own source files outside the app directory so you can delete old versions safely.
+
+## What changed in v4.5.4
+
+The Windows editor now uses DirectWrite for text, with smaller line numbers and a narrower breakpoint gutter. The updated Martian Obsidian theme applies automatically if the original palette is unchanged. Edited and imported themes keep their saved colors.
+
+The center toolbar groups the run controls. In narrow windows, Step and Backstep collapse to icons. Hover to see each command and shortcut. The three buttons beside run speed control Explorer, the console and Registers. Explorer is available in Edit. In Execute, widen the window if there is too little room for Registers.
 
 ## Try the debugger
 
@@ -44,7 +50,7 @@ For keyboard input, choose **Double.asm** and press **F5**. Enter `21` in Run I/
 ## Workspace
 
 - Open UTF-8 files from the File menu, the project sidebar, File Explorer or the command line. Each editor tab keeps its own selection, scroll position and undo history. Auto-save is optional and applies to named files. Assembly saves changes to named files. Untitled programs assemble from scratch files.
-- Click an editable register or memory word to change its value. Use the wheel over a table to scroll it. Click **Base** to switch memory regions, or **Go to address** to enter a word address. Click **Labels** to show symbols when the text pane has enough room. Hiding the inspector makes more space.
+- Click an editable register or memory word to change its value. Use the wheel over a table to scroll it. Click **Base** to switch memory regions, or **Go to address** to enter a word address. Use **Hex**, **Decimal** or **ASCII** to change how the data segment displays each word. Click **Labels** to show symbols when the text pane has enough room. Hiding the inspector makes more space.
 - Use **Tools** for the live statistics, cache configuration, bitmap, memory map, digital lab, MMIO and IEEE 754 inspector. For the gradient example, choose **File → Bitmap gradient**, open **Tools → Hardware lab — Bitmap**, then press **F5**. Classic Java tools run in their own windows against the same engine.
 - **Appearance → Theme Studio** edits palette colors. Create a copy, rename it or transfer a theme with MARS theme JSON. **Settings → Editor settings** contains the installed fixed-pitch font picker, indentation and completion options. **Settings → Cursor and typing effects** offers three presets and individual controls.
 - On normal exit, the Windows interface stores saved tab paths, active file, project folder, recent files, panel visibility, speed and appearance in `%LOCALAPPDATA%\MARS-Windows\settings.json`. The MARS engine maintains its own options in Java user preferences. Save untitled tabs before exiting. The session restores files from disk, without resuming an executing program.
@@ -54,7 +60,7 @@ For keyboard input, choose **Double.asm** and press **F5**. Enter `21` in Run I/
 | On macOS | On Windows |
 | --- | --- |
 | Quick Tour practice preview | Choose a number and press F3 or F5 to open the example in a new tab and use the real debugger. |
-| Command shortcuts and inspector drawer | Use Ctrl shortcuts and the Registers button at the bottom of the window. |
+| Command shortcuts and inspector drawer | Use Ctrl shortcuts and the Registers button at the top right. |
 | Run speed slider | Choose a speed in the top right, from 0.05 instructions per second to Unlimited. |
 | Liquid Glass and typing effects | The Windows workspace uses opaque, themed panels. Use the cursor menu to change the shape, glow and trail. |
 | Theme Studio | Import and export theme JSON to move palettes between machines. Other preferences stay on each machine. |
@@ -78,4 +84,4 @@ Use an x64 Visual Studio 2022 Developer PowerShell with the Desktop development 
 
 The build verifies downloaded Scintilla and ECJ archives, compiles the editor and the engine, builds the Rust application using Cargo.lock, and creates a stripped runtime with jlink. The ZIP is written to `dist/MARS-Windows-x64.zip`.
 
-The [Windows workflow](../.github/workflows/windows.yml) tests the backend and Rust source analysis, then runs the packaged app on a Windows Server 2022 desktop. The [UI harness](../windows/smoke.ps1) changes the test desktop resolution, drives mouse and keyboard input and saves captures. Run it on an isolated test desktop. The automated checks do not cover every printer, display scale, audio device, Windows version or third-party tool.
+The [Windows workflow](../.github/workflows/windows.yml) tests the backend, source analysis, toolbar layout and palette upgrades, then runs the packaged app on a Windows Server 2022 desktop. The [UI harness](../windows/smoke.ps1) changes the test desktop resolution, drives mouse and keyboard input and saves captures. Run it on an isolated test desktop. The automated checks do not cover every printer, display scale, audio device, Windows version or third-party tool.
