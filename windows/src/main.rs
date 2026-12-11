@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod editor;
 mod engine;
+mod icons;
 mod shell;
 mod source;
 mod workspace;

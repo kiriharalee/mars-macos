@@ -29,14 +29,10 @@ if (!(Test-Path .build-tools/scintilla/bin/libscintilla.lib)) {
 Push-Location windows
 try {
     New-Item -Force -ItemType Directory target | Out-Null
-    python icon.py
-    Check-Exit
     rc /nologo mars.rc
     Check-Exit
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
-    rustc --edition=2021 --test src/source.rs -o target/source-tests.exe
-    Check-Exit
-    ./target/source-tests.exe
+    cargo test --locked --release
     Check-Exit
     cargo build --locked --release
     Check-Exit

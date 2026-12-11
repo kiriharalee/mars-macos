@@ -81,7 +81,8 @@ try {
     CommandId 40
     CommandId 101
     Snapshot Editor
-    [Desktop]::SetCursorPos(250,92)
+    # The first control in the centered, 504px transport is Assemble.
+    [Desktop]::SetCursorPos([int]($width / 2) - 194, 87)
     Start-Sleep -Milliseconds 250
     [Desktop]::mouse_event(2,0,0,0,0)
     [Desktop]::mouse_event(4,0,0,0,0)

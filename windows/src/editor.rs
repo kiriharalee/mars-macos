@@ -43,6 +43,10 @@ impl Editor {
         assert!(!hwnd.is_null());
         let s = Self(hwnd);
         for (msg, v) in [
+            // DirectWriteDC keeps the GDI surface used by the caret overlay.
+            // Scintilla falls back to GDI if DirectWrite isn't available.
+            (SCI_SETTECHNOLOGY, 3),
+            (SCI_SETFONTQUALITY, 2), // Grayscale antialiasing
             (SCI_SETCODEPAGE, 65001),
             (SCI_SETUSETABS, 0),
             (SCI_SETTABWIDTH, 4),
@@ -93,55 +97,96 @@ impl Editor {
         self.send(SCI_GOTOPOS, self.get(SCI_GETLENGTH), 0);
         self.send(SCI_SETREADONLY, 1, 0);
     }
-    pub fn style(self, bg: u32, accent: u32, pt: usize, code: bool, font: &str) {
+    pub fn style(self, pt: usize, code: bool, font: &str, color: impl Fn(&str) -> u32) {
+        let bg = color("canvas");
+        let accent = color("accent");
+        let dpi = unsafe { GetDpiForWindow(self.0) } as usize;
+        let px = |n: usize| (n * dpi + 48) / 96;
         self.string(SCI_STYLESETFONT, 32, font);
         self.send(SCI_STYLESETSIZE, 32, pt);
         self.send(SCI_STYLESETBACK, 32, bgr(bg));
-        self.send(SCI_STYLESETFORE, 32, bgr(0xe3e8f4));
+        self.send(SCI_STYLESETFORE, 32, bgr(color("text")));
         self.get(SCI_STYLECLEARALL);
-        self.send(SCI_SETCARETFORE, bgr(accent), 0);
-        self.send(SCI_SETSELBACK, 1, bgr(shell::mix(bg, accent, 32)));
-        self.send(
-            SCI_SETMARGINWIDTHN,
-            0,
-            if code {
-                self.send(SCI_TEXTWIDTH, 33, c" 9999 ".as_ptr() as _)
-            } else {
-                0
-            },
-        );
-        self.send(SCI_SETMARGINWIDTHN, 1, 0);
-        self.send(SCI_SETEXTRAASCENT, 2, 0);
-        self.send(SCI_SETEXTRADESCENT, 2, 0);
+        self.send(SCI_SETCARETFORE, bgr(color("caret")), 0);
+        self.send(SCI_SETSELBACK, 1, bgr(color("selection")));
+        self.send(SCI_SETMARGINLEFT, 0, px(12));
+        self.send(SCI_SETMARGINRIGHT, 0, px(10));
+        self.send(SCI_SETEXTRAASCENT, px(2), 0);
+        self.send(SCI_SETEXTRADESCENT, px(2), 0);
         if !code {
+            self.send(SCI_SETMARGINWIDTHN, 1, 0);
+            self.send(SCI_SETWRAPMODE, 1, 0);
             return;
         }
+        // Keep the marker rail clickable even when line numbers are hidden.
+        self.send(SCI_STYLESETSIZEFRACTIONAL, 33, (pt * 84).max(800));
+        self.send(SCI_STYLESETFORE, 33, bgr(color("mutedText")));
+        self.send(SCI_STYLESETBACK, 33, bgr(color("gutter")));
         self.send(SCI_SETMARGINTYPEN, 1, 6);
-        self.send(SCI_SETMARGINBACKN, 1, bgr(bg));
+        self.send(SCI_SETMARGINBACKN, 1, bgr(color("gutter")));
         self.send(SCI_SETMARGINMASKN, 1, 7);
-        self.send(SCI_SETMARGINWIDTHN, 1, self.send(SCI_TEXTHEIGHT, 0, 0) + 3);
+        self.send(SCI_SETMARGINWIDTHN, 1, px((pt + 4).clamp(16, 22)));
         self.send(SCI_SETMARGINSENSITIVEN, 1, 1);
+        self.send(SCI_SETMARGINTYPEN, 2, 6);
+        self.send(
+            SCI_SETMARGINBACKN,
+            2,
+            bgr(shell::mix(bg, color("mutedText"), 14)),
+        );
+        self.send(SCI_SETMARGINWIDTHN, 2, 1);
         for (id, shape, col) in [(0, 0, 0xff5463), (1, 2, accent), (2, 3, 0xfcc05e)] {
             self.send(SCI_MARKERDEFINE, id, shape);
             self.send(SCI_MARKERSETFORE, id, bgr(col));
             self.send(SCI_MARKERSETBACK, id, bgr(col));
         }
-        self.send(SCI_STYLESETBACK, 33, bgr(bg));
-        self.send(SCI_STYLESETFORE, 33, bgr(0x838fa4));
-        self.send(SCI_SETCARETLINEVISIBLE, 1, 0);
         self.send(SCI_SETCARETLINEVISIBLEALWAYS, 1, 0);
-        self.send(SCI_SETCARETLINEBACK, bgr(shell::mix(bg, accent, 8)), 0);
+        self.send(SCI_SETCARETLINEBACK, bgr(shell::mix(bg, accent, 7)), 0);
         self.send(SCI_INDICSETSTYLE, 8, 1);
         self.send(SCI_INDICSETFORE, 8, bgr(0xffbd66));
-        for (i, c) in [
-            0xe5eaf4, 0x8eb4a7, 0xffa4b9, 0x69d9df, 0xffce82, 0xc3a7ff, 0x91bfff, accent,
+        self.send(SCI_INDICSETSTYLE, 9, 7);
+        self.send(SCI_INDICSETFORE, 9, bgr(color("searchMatch")));
+        self.send(SCI_INDICSETALPHA, 9, 58);
+        for (i, key) in [
+            "text",
+            "comment",
+            "string",
+            "label",
+            "register",
+            "directive",
+            "number",
+            "opcode",
         ]
         .into_iter()
         .enumerate()
         {
-            self.send(SCI_STYLESETFORE, i, bgr(c));
-            self.send(SCI_STYLESETBOLD, i, usize::from(matches!(i, 3 | 5 | 7)));
+            self.send(SCI_STYLESETFORE, i, bgr(color(key)));
+            if matches!(i, 3 | 5 | 7) {
+                self.send(SCI_STYLESETWEIGHT, i, 600);
+            }
         }
+        // Autocomplete list text/background followed by selected text/background.
+        for (element, rgb) in [
+            color("text"),
+            color("elevated"),
+            color("text"),
+            shell::mix(color("elevated"), accent, 24),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.send(SCI_SETELEMENTCOLOUR, element, 0xff000000 | bgr(rgb));
+        }
+    }
+    pub fn line_numbers(self, visible: bool) {
+        let width = if visible {
+            // Measure at least three digits, plus padding, in the actual gutter font.
+            let lines = self.get(SCI_GETLINECOUNT);
+            let sample = format!(" {lines:03}\0");
+            self.send(SCI_TEXTWIDTH, 33, sample.as_ptr() as _)
+        } else {
+            0
+        };
+        self.send(SCI_SETMARGINWIDTHN, 0, width);
     }
     pub fn line(self) -> usize {
         self.send(SCI_LINEFROMPOSITION, self.get(SCI_GETCURRENTPOS), 0)

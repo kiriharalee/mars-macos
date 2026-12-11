@@ -1,14 +1,17 @@
 use super::*;
+use crate::icons::Icon;
 use shell::{mix, Cell, Frame};
+#[path = "chrome.rs"]
+mod chrome;
 const WHITE: u32 = 0xeff2f8;
-const MUTED: u32 = 0xa5aec1;
-const DIM: u32 = 0x778398;
+const MUTED: u32 = 0xaeb6c5;
+const DIM: u32 = 0x8892a4;
 const GREEN: u32 = 0x72dfa9;
 const BLUE: u32 = 0x92bdff;
 const CYAN: u32 = 0x73d7de;
 const RED: u32 = 0xff687d;
 const GOLD: u32 = 0xf8c777;
-const Y: i32 = 90;
+const Y: i32 = 82;
 struct Panel {
     cells: Vec<Cell>,
     bg: u32,
@@ -26,12 +29,47 @@ impl Panel {
         Self {
             cells: vec![],
             bg,
-            bar: mix(s.color("surface"), 0xdee4ff, 3),
-            raised: mix(s.color("elevated"), 0xdee4ff, 5),
-            edge: mix(bg, 0xdee4ff, 13),
+            bar: mix(s.color("surface"), WHITE, 2),
+            raised: mix(s.color("elevated"), WHITE, 5),
+            edge: mix(bg, WHITE, 12),
             accent,
-            tint: mix(bg, accent, 14),
+            tint: mix(s.color("surface"), accent, 16),
         }
+    }
+    fn surface(&mut self, bounds: [i32; 4], bg: u32, radius: i32, border: u32) {
+        self.cells.push(Cell {
+            bounds,
+            bg,
+            radius,
+            border,
+            ..Default::default()
+        });
+    }
+    fn tool(
+        &mut self,
+        bounds: [i32; 4],
+        icon: Icon,
+        label: impl Into<String>,
+        tip: &'static str,
+        action: usize,
+        fg: u32,
+        bg: u32,
+    ) -> &mut Cell {
+        self.cells.push(Cell {
+            bounds,
+            label: label.into(),
+            tip,
+            action,
+            fg,
+            bg,
+            icon: Some(icon),
+            center: true,
+            font: 1,
+            size: 13,
+            radius: 6,
+            ..Default::default()
+        });
+        self.cells.last_mut().unwrap()
     }
     fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, bg: u32) {
         if w > 0 && h > 0 {
@@ -87,24 +125,29 @@ impl Panel {
                 size: 13,
                 action,
                 center: true,
-                radius: 5,
+                radius: 7,
                 ..Default::default()
             });
         }
     }
     fn tab(&mut self, x: i32, y: i32, w: i32, label: &str, action: usize, sel: bool) {
-        self.btn(
-            x,
-            y,
-            w,
-            35,
-            label,
-            action,
-            if sel { WHITE } else { MUTED },
-            if sel { self.raised } else { 0 },
-        );
+        let fg = if sel { WHITE } else { MUTED };
+        let bg = if sel { mix(self.bar, WHITE, 5) } else { 0 };
+        if matches!(action, 55 | 56) {
+            let icon = if action == 55 {
+                Icon::Messages
+            } else {
+                Icon::Terminal
+            };
+            let ink = if sel { self.accent } else { MUTED };
+            let c = self.tool([x, y, w, 35], icon, label, "", action, fg, bg);
+            c.radius = 0;
+            c.icon_color = ink;
+        } else {
+            self.btn(x, y, w, 35, label, action, fg, bg);
+        }
         if sel {
-            self.fill(x + 8, y + 33, w - 16, 2, self.accent);
+            self.fill(x, y + 33, w, 2, self.accent);
         }
     }
     fn rule(&mut self, x: i32, y: i32, w: i32) {
@@ -136,7 +179,7 @@ impl Workspace {
             ..Default::default()
         };
         let mut p = Panel::new(s);
-        let (bg, bar, raised, edge, accent) = (p.bg, p.bar, p.raised, p.edge, p.accent);
+        let (bg, bar, accent) = (p.bg, p.bar, p.accent);
         let doc = &s.docs[s.tab];
         let title = format!(
             "{}{}  —  MARS  ·  {}",
@@ -163,9 +206,9 @@ impl Workspace {
         let inspector = s.regs_visible && !full && (w >= 950 || s.page == Page::Edit);
         let right = w - if inspector {
             if w >= 1180 {
-                303
+                292
             } else {
-                257
+                264
             }
         } else {
             0
@@ -181,241 +224,10 @@ impl Workspace {
         s.reg_x = right;
         s.body_left = left;
         p.fill(0, 0, w, h, bg);
-        p.fill(0, 35, w, 54, bar);
-        p.rule(0, 89, w);
-        p.label(16, 0, 66, 35, "MARS", accent, 1, 17, 54);
-        let mut x = 86;
-        for (i, (name, len)) in [
-            ("File", 44),
-            ("Edit", 46),
-            ("View", 52),
-            ("Run", 45),
-            ("Tools", 54),
-            ("Settings", 74),
-            ("Help", 52),
-        ]
-        .iter()
-        .enumerate()
-        {
-            p.btn(x, 3, *len, 29, *name, i + 1, MUTED, 0);
-            x += len;
-        }
-        p.btn(
-            w - 318,
-            3,
-            108,
-            28,
-            "Appearance",
-            45,
-            if s.page == Page::Appearance {
-                accent
-            } else {
-                MUTED
-            },
-            0,
-        );
-        p.btn(
-            w - 207,
-            3,
-            96,
-            28,
-            "Reference",
-            52,
-            if s.page == Page::Reference {
-                accent
-            } else {
-                MUTED
-            },
-            0,
-        );
-        p.fill(w - 105, 10, 1, 15, edge);
-        p.label(w - 90, 0, 87, 35, "MIPS  4.5", MUTED, 1, 13, 54);
-        for (x, n, t, id, active) in [
-            (12, 68, "Edit", 40, s.page == Page::Edit),
-            (82, 84, "Execute", 41, s.page == Page::Execute),
-        ] {
-            p.btn(
-                x,
-                45,
-                n,
-                33,
-                t,
-                id,
-                if active { accent } else { MUTED },
-                if active { p.tint } else { 0 },
-            );
-        }
-        p.fill(179, 48, 1, 27, edge);
-        let wide = w >= 1130;
-        let mut x = 194;
-        for (id, title, small, n, allowed) in [
-            (
-                30,
-                "Assemble   F3",
-                "Assemble",
-                119,
-                !s.running && !s.busy && s.ready,
-            ),
-            (
-                31,
-                "▶   Run   F5",
-                "▶ Run",
-                98,
-                !s.running && !s.busy && s.ready,
-            ),
-            (32, "Step   F7", "Step", 83, !s.running && !s.busy),
-            (
-                33,
-                "Backstep   F8",
-                "Back",
-                110,
-                s.regs["canBackstep"] == true && !s.running && s.assembled,
-            ),
-            (34, "Pause", "Pause", 65, s.running),
-            (35, "Stop", "Stop", 58, s.running),
-            (36, "↻   Reset", "Reset", 82, s.assembled && !s.running),
-        ] {
-            let ww = if wide {
-                n
-            } else if id == 30 {
-                89
-            } else {
-                62
-            };
-            let (fg, fill) = if !allowed {
-                (DIM, 0)
-            } else {
-                match id {
-                    30 => (0x19191c, accent),
-                    31 => (GREEN, mix(bg, GREEN, 13)),
-                    35 => (RED, 0),
-                    _ => (WHITE, 0),
-                }
-            };
-            p.btn(
-                x,
-                46,
-                ww,
-                32,
-                if wide { title } else { small },
-                if allowed { id } else { 0 },
-                fg,
-                fill,
-            );
-            x += ww + 4;
-        }
-        if w - x > 281 {
-            p.btn(
-                w - 276,
-                46,
-                118,
-                32,
-                "Statistics",
-                51,
-                if s.page == Page::Analysis {
-                    accent
-                } else {
-                    MUTED
-                },
-                0,
-            );
-        }
-        p.btn(
-            w - 148,
-            46,
-            134,
-            32,
-            if s.speed == 9 {
-                "Unlimited   ▾".into()
-            } else {
-                format!("{} inst/s   ▾", SPEEDS[s.speed])
-            },
-            8,
-            WHITE,
-            raised,
-        );
+        p.toolbar(s, w);
         p.flush(&mut f, 0);
-
-        if left > 0 {
-            p.fill(0, Y, left - 1, bottom - Y, bar);
-            p.fill(left - 1, Y, 1, bottom - Y, edge);
-            p.label(14, Y, left - 27, 35, "EXPLORER", MUTED, 1, 12, 12);
-            let count = ((bottom - Y - 36) / 28).max(0) as usize;
-            s.project_top = s.project_top.min(s.project.len().saturating_sub(count));
-            for (i, path) in s.project.iter().enumerate().skip(s.project_top).take(count) {
-                let row = Y + 36 + 28 * (i - s.project_top) as i32;
-                if doc.path.as_ref() == Some(path) {
-                    p.fill(0, row, left - 1, 28, p.tint);
-                }
-                p.label(
-                    15,
-                    row,
-                    left - 22,
-                    28,
-                    file_name(path),
-                    WHITE,
-                    0,
-                    13,
-                    i + 2000,
-                );
-            }
-        }
         if s.page == Page::Edit {
-            p.fill(left, Y, right - left, 36, bar);
-            p.rule(left, Y + 35, right - left);
-            let mut x = left + 5;
-            let max_tabs = ((right - left - 220) / 161).max(1) as usize;
-            let start = (s.tab + 1).saturating_sub(max_tabs);
-            for (i, d) in s.docs.iter().enumerate().skip(start).take(max_tabs) {
-                let active = i == s.tab;
-                if active {
-                    p.fill(x, Y, 157, 35, bg);
-                    p.fill(x, Y, 157, 2, accent);
-                }
-                p.label(
-                    x + 10,
-                    Y,
-                    19,
-                    35,
-                    if d.dirty() { "●" } else { "≡" },
-                    accent,
-                    1,
-                    15,
-                    1000 + i,
-                );
-                p.label(
-                    x + 31,
-                    Y,
-                    if active { 98 } else { 122 },
-                    35,
-                    &d.name,
-                    if active { WHITE } else { MUTED },
-                    1,
-                    13,
-                    1000 + i,
-                );
-                if active {
-                    p.btn(x + 130, Y + 5, 23, 25, "×", 17, MUTED, 0);
-                }
-                x += 160;
-            }
-            p.btn(x, Y + 4, 27, 27, "＋", 10, WHITE, 0);
-            if s.docs.len() > max_tabs {
-                p.btn(x + 28, Y + 4, 27, 27, "▾", 70, MUTED, 0);
-            }
-            if right - left > 445 {
-                p.btn(right - 168, Y + 4, 72, 27, "Format", 24, MUTED, 0);
-                p.btn(
-                    right - 96,
-                    Y + 4,
-                    91,
-                    27,
-                    if s.smart { "Smart IDE" } else { "Classic" },
-                    26,
-                    if s.smart { accent } else { MUTED },
-                    0,
-                );
-            }
+            p.files(s, left, right, bottom);
         }
         p.flush(&mut f, 1);
         match s.page {
@@ -437,19 +249,24 @@ impl Workspace {
         if console {
             p.fill(0, bottom, right, 36, bar);
             p.rule(0, bottom, right);
-            p.tab(0, bottom + 1, 141, "MARS Messages", 55, !s.io);
-            p.tab(141, bottom + 1, 96, "Run I/O", 56, s.io);
-            p.btn(right - 165, bottom + 4, 59, 27, "Copy", 58, MUTED, 0);
-            p.btn(right - 105, bottom + 4, 59, 27, "Clear", 57, MUTED, 0);
-            p.btn(right - 43, bottom + 4, 38, 27, "×", 43, MUTED, 0);
+            p.tab(0, bottom + 1, 151, "MARS Messages", 55, !s.io);
+            p.tab(151, bottom + 1, 104, "Run I/O", 56, s.io);
+            for (x, icon, tip, id) in [
+                (right - 111, Icon::Copy, "Copy output", 58),
+                (right - 76, Icon::Clear, "Clear output", 57),
+                (right - 41, Icon::Close, "Close console  Ctrl+J", 43),
+            ] {
+                p.tool([x, bottom + 4, 32, 28], icon, "", tip, id, MUTED, 0)
+                    .icon_size = if id == 43 { 14 } else { 16 };
+            }
             if s.task != 0 {
                 p.fill(0, floor - 36, right, 36, p.tint);
                 if matches!(s.task, 65..=67) {
                     if let Some(n) = source::number(&self.input.value()) {
                         p.label(
-                            248,
+                            266,
                             bottom + 1,
-                            right - 417,
+                            right - 382,
                             35,
                             format!("{n}    0x{n:08X}    {n:032b}"),
                             CYAN,
@@ -465,101 +282,7 @@ impl Workspace {
             }
         }
         p.flush(&mut f, 4);
-        p.fill(0, floor, w, 28, bar);
-        p.rule(0, floor, w);
-        p.label(
-            13,
-            floor,
-            15,
-            28,
-            "●",
-            if s.running { GREEN } else { accent },
-            0,
-            11,
-            0,
-        );
-        p.label(31, floor, 184, 28, &s.status, WHITE, 1, 12, 55);
-        let doc = &s.docs[s.tab];
-        if s.assembled {
-            p.mono(
-                220,
-                floor,
-                135,
-                28,
-                format!("PC {}", word(num(&s.regs["pc"]), true)),
-                accent,
-                69,
-            );
-        } else if !doc.warnings.is_empty() {
-            p.label(
-                219,
-                floor,
-                135,
-                28,
-                format!(
-                    "{} problem{}   ▴",
-                    doc.warnings.len(),
-                    if doc.warnings.len() > 1 { "s" } else { "" }
-                ),
-                GOLD,
-                1,
-                12,
-                71,
-            );
-        }
-        let pos = doc.edit.get(SCI_GETCURRENTPOS);
-        if w > 995 {
-            p.label(
-                w - 583,
-                floor,
-                102,
-                28,
-                if s.autosave {
-                    "Auto-save on"
-                } else {
-                    "Auto-save off"
-                },
-                MUTED,
-                0,
-                12,
-                16,
-            );
-        }
-        p.label(
-            w - 472,
-            floor,
-            131,
-            28,
-            format!(
-                "Ln {}, Col {}",
-                doc.edit.line() + 1,
-                doc.edit.send(SCI_GETCOLUMN, pos, 0) + 1
-            ),
-            MUTED,
-            0,
-            12,
-            23,
-        );
-        for (i, (text, id)) in [
-            ("Explorer", 44),
-            ("Console", 43),
-            ("Registers", 42),
-            ("Settings", 6),
-        ]
-        .iter()
-        .enumerate()
-        {
-            p.btn(
-                w - 339 + i as i32 * 84,
-                floor + 1,
-                82,
-                26,
-                *text,
-                *id,
-                MUTED,
-                0,
-            );
-        }
+        p.status_bar(s, w, floor);
         p.flush(&mut f, 5);
         let _ = self.tx.force_send(f);
         let task = s.task != 0;
@@ -570,7 +293,7 @@ impl Workspace {
         for (n, d) in self.s.docs.iter().enumerate() {
             self.resize(
                 d.edit,
-                [left, Y + 43, right - left - 1, bottom - Y - 47],
+                [left, Y + 46, right - left - 1, bottom - Y - 50],
                 n == tab && edit,
             );
         }
@@ -579,9 +302,9 @@ impl Workspace {
                 *c,
                 [
                     0,
-                    bottom + 41,
+                    bottom + 44,
                     right - 1,
-                    floor - bottom - if task { 78 } else { 42 },
+                    floor - bottom - if task { 82 } else { 45 },
                 ],
                 console && n == io,
             );
@@ -610,35 +333,41 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
             i == s.bank,
         );
     }
-    p.btn(
-        x + 9,
-        Y + 43,
-        width - 150,
-        27,
-        if s.reg_filter.is_empty() {
-            "Filter registers…"
-        } else {
-            &s.reg_filter
-        },
+    p.rule(x, Y + 35, width);
+    let filter = if !s.reg_filter.is_empty() {
+        &s.reg_filter
+    } else if width >= 285 {
+        "Filter registers"
+    } else {
+        "Filter"
+    };
+    let search = p.tool(
+        [x + 9, Y + 43, width - 136, 27],
+        Icon::Search,
+        filter,
+        "Filter registers",
         61,
         MUTED,
         p.raised,
     );
+    search.center = false;
+    search.font = 0;
+    search.icon_size = 14;
     p.btn(
-        w - 136,
+        w - 125,
         Y + 43,
-        77,
+        67,
         27,
-        ["All ▾", "Changed", "Nonzero"][s.reg_mode],
+        ["All", "Changed", "Nonzero"][s.reg_mode],
         60,
-        MUTED,
+        if s.reg_mode == 0 { MUTED } else { p.accent },
         0,
     );
     let hex = s.settings["displayValuesInHex"] == true;
     p.btn(
-        w - 59,
+        w - 57,
         Y + 43,
-        51,
+        48,
         27,
         if s.bank == 1 {
             ["Float", "Pair"][s.dis_mode]
@@ -648,8 +377,8 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
             "Dec"
         },
         if s.bank == 1 { 73 } else { 59 },
-        p.accent,
-        p.tint,
+        WHITE,
+        p.raised,
     );
     let bank = BANKS[s.bank];
     let changed = list(&s.regs[["changedGpr", "changedCp1", "changedCp0"][s.bank]]);
@@ -670,18 +399,61 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
         }
         y += 30;
     }
-    let vx = w - if width > 280 { 114 } else { 104 };
+    let vx = if s.bank == 0 { w - 106 } else { x + 94 };
+    p.fill(x + 1, y, width - 1, 25, mix(p.bar, WHITE, 3));
     p.rule(x, y, width);
-    for (offset, title) in [(11, "Name"), (76, "#"), (108, "Role"), (vx - x, "Value")] {
-        p.caption(x + offset, y, 55, title);
+    p.caption(x + 13, y, 52, "Name");
+    p.caption(x + 71, y, 18, "#");
+    if s.bank == 0 {
+        p.caption(x + 93, y, 60, "Role");
     }
+    p.cells.push(Cell {
+        bounds: [vx, y, w - vx - 12, 25],
+        label: "Value".into(),
+        right: true,
+        fg: MUTED,
+        font: 1,
+        size: 12,
+        ..Default::default()
+    });
     y += 25;
     p.rule(x, y, width);
     let roles = [
-        "Zero", "Temp", "Result", "Result", "Arg", "Arg", "Arg", "Arg", "Temp", "Temp", "Temp",
-        "Temp", "Temp", "Temp", "Temp", "Temp", "Saved", "Saved", "Saved", "Saved", "Saved",
-        "Saved", "Saved", "Saved", "Temp", "Temp", "Kernel", "Kernel", "Global", "Stack", "Frame",
-        "Return", "PC", "High", "Low",
+        "Zero",
+        "Asm temp",
+        "Result 0",
+        "Result 1",
+        "Arg 0",
+        "Arg 1",
+        "Arg 2",
+        "Arg 3",
+        "Temp 0",
+        "Temp 1",
+        "Temp 2",
+        "Temp 3",
+        "Temp 4",
+        "Temp 5",
+        "Temp 6",
+        "Temp 7",
+        "Saved 0",
+        "Saved 1",
+        "Saved 2",
+        "Saved 3",
+        "Saved 4",
+        "Saved 5",
+        "Saved 6",
+        "Saved 7",
+        "Temp 8",
+        "Temp 9",
+        "Kernel 0",
+        "Kernel 1",
+        "Global ptr",
+        "Stack ptr",
+        "Frame ptr",
+        "Return",
+        "PC",
+        "High",
+        "Low",
     ];
     let rows = list(&s.regs[bank])
         .iter()
@@ -701,8 +473,16 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
                     || role.to_lowercase().contains(&s.reg_filter))
         })
         .collect::<Vec<_>>();
-    let rh = if end >= 800 { 23 } else { 22 };
-    let visible = ((end - y - 28) / rh).max(1) as usize;
+    // Fit the full bank at common desktop heights. Reserve the pager only
+    // when it is needed, without shrinking small displays to illegible rows.
+    let room = end - y;
+    let fit = room / rows.len().max(1) as i32;
+    let (rh, visible) = if fit >= 19 {
+        (fit.min(24), rows.len())
+    } else {
+        (21, ((room - 28) / 21).max(1) as usize)
+    };
+    let highlight = s.color("regChange");
     s.reg_top = s.reg_top.min(rows.len().saturating_sub(visible));
     for (i, r) in rows.iter().enumerate().skip(s.reg_top).take(visible) {
         let n = num(&r["number"]) as usize;
@@ -722,52 +502,49 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
             word(num(&r["value"]), hex)
         };
         if hot {
-            p.fill(
-                x + 1,
-                y,
-                width - 1,
-                rh,
-                mix(p.bar, s.color("regChange"), 14),
-            );
-            p.fill(x + 1, y, 3, rh, p.accent);
+            p.fill(x + 1, y, width - 1, rh, mix(p.bar, highlight, 14));
+            p.fill(x + 1, y, 3, rh, highlight);
         } else if i % 2 == 1 {
-            p.fill(x + 1, y, width - 1, rh, mix(p.bar, p.bg, 30));
+            p.fill(x + 1, y, width - 1, rh, mix(p.bar, p.bg, 18));
         }
         let cmd = if s.bank == 0 && n == 0 { 0 } else { 6000 + n };
-        p.mono(
-            x + 11,
+        p.label(
+            x + 13,
             y,
-            65,
+            51,
             rh,
             strv(&r["name"]),
-            if hot { p.accent } else { WHITE },
+            if hot { highlight } else { WHITE },
+            4,
+            14,
             cmd,
         );
-        p.label(x + 76, y, 29, rh, n.to_string(), DIM, 2, 13, 0);
+        p.label(x + 66, y, 25, rh, format!("{n:>2}"), DIM, 2, 13, 0);
         if s.bank == 0 {
-            p.label(x + 108, y, vx - x - 108, rh, roles[n], MUTED, 0, 12, 0);
+            p.label(x + 93, y, vx - x - 93, rh, roles[n], MUTED, 0, 12, 0);
         }
-        let val_x = if s.bank == 0 { vx } else { x + 109 };
-        p.mono(
-            val_x,
-            y,
-            w - val_x - 3,
-            rh,
-            &value,
-            if hot {
-                p.accent
-            } else if value == "0x00000000" || value == "0" {
-                MUTED
-            } else {
-                WHITE
-            },
-            cmd,
-        );
+        let ink = if hot {
+            highlight
+        } else if value == "0x00000000" || value == "0" {
+            MUTED
+        } else {
+            WHITE
+        };
+        p.cells.push(Cell {
+            bounds: [vx, y, w - vx - 12, rh],
+            label: value,
+            fg: ink,
+            font: if hot { 4 } else { 2 },
+            size: 14,
+            right: true,
+            action: cmd,
+            ..Default::default()
+        });
         y += rh;
     }
     if rows.is_empty() {
         p.caption(x + 15, y + 14, width - 30, "No matching registers");
-    } else {
+    } else if visible < rows.len() {
         p.rule(x, end - 28, width);
         p.caption(
             x + 13,
@@ -780,10 +557,26 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
                 rows.len()
             ),
         );
-        if visible < rows.len() {
-            p.btn(w - 77, end - 26, 34, 23, "↑", 76, WHITE, 0);
-            p.btn(w - 40, end - 26, 34, 23, "↓", 77, WHITE, 0);
-        }
+        p.tool(
+            [w - 77, end - 26, 34, 23],
+            Icon::Up,
+            "",
+            "Previous registers",
+            76,
+            MUTED,
+            0,
+        )
+        .icon_size = 14;
+        p.tool(
+            [w - 40, end - 26, 34, 23],
+            Icon::Down,
+            "",
+            "Next registers",
+            77,
+            MUTED,
+            0,
+        )
+        .icon_size = 14;
     }
 }
 
@@ -793,12 +586,13 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
     let labels = s.settings["labelWindowVisibility"] == true && right >= 880;
     let width = if labels { right - 201 } else { right };
     p.fill(0, Y, right, 35, p.bar);
-    p.label(15, Y, 130, 35, "Text segment", WHITE, 1, 14, 0);
-    if width > 670 {
+    p.tool([3, Y, 140, 35], Icon::Chip, "Text segment", "", 0, WHITE, 0)
+        .center = false;
+    if width >= 670 {
         p.label(
-            144,
+            145,
             Y,
-            130,
+            width - 515,
             35,
             format!("{} instructions", s.instructions.len()),
             MUTED,
@@ -807,43 +601,76 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
             0,
         );
     }
-    for (offset, title, cmd) in [
-        (370, "Arguments", 50),
-        (273, "Go to PC", 69),
-        (183, "Labels", 72),
-        (106, "↑", 74),
-        (61, "↓", 75),
-    ] {
-        p.btn(
-            width - offset,
-            Y + 4,
-            match cmd {
-                50 => 91,
-                69 => 84,
-                72 => 69,
-                _ => 38,
-            },
-            27,
-            title,
-            cmd,
-            if cmd == 72 && labels { p.accent } else { MUTED },
-            0,
-        );
-    }
+    p.btn(
+        width - 360,
+        Y + 4,
+        102,
+        27,
+        "Arguments",
+        50,
+        MUTED,
+        p.raised,
+    );
+    p.tool(
+        [width - 254, Y + 4, 92, 27],
+        Icon::Target,
+        "Go to PC",
+        "",
+        69,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    p.tool(
+        [width - 160, Y + 4, 82, 27],
+        Icon::Tag,
+        "Labels",
+        "",
+        72,
+        if labels { p.accent } else { MUTED },
+        0,
+    )
+    .icon_size = 14;
+    p.tool(
+        [width - 73, Y + 4, 31, 27],
+        Icon::Up,
+        "",
+        "Previous instructions",
+        74,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    p.tool(
+        [width - 40, Y + 4, 31, 27],
+        Icon::Down,
+        "",
+        "Next instructions",
+        75,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    p.fill(0, Y + 35, right, 25, mix(p.bg, p.bar, 82));
+    p.rule(0, Y + 35, right);
+    p.rule(0, Y + 59, right);
+    let source_x = 490;
     for (x, t) in [
         (11, "BP"),
         (49, "Address"),
         (155, "Code"),
         (264, "Basic"),
-        (514, "Source"),
+        (source_x, "Source"),
     ] {
         p.caption(x, Y + 35, 91, t);
     }
     let mut y = Y + 60;
-    let rh = if end - Y < 535 { 22 } else { 25 };
+    let rh = if end - Y < 535 { 22 } else { 24 };
     s.rows = ((split - y) / rh).max(1) as usize;
     s.top = s.top.min(s.instructions.len().saturating_sub(s.rows));
     let ah = s.settings["displayAddressesInHex"] != false;
+    let opcode = s.color("opcode");
+    let register = s.color("register");
     for (i, r) in s.instructions.iter().enumerate().skip(s.top).take(s.rows) {
         let addr = num(&r["address"]);
         let hot = addr == num(&s.regs["pc"]);
@@ -854,30 +681,27 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
             p.fill(0, y, width, rh, mix(p.bg, p.bar, 46));
         }
         let bp = breaks.contains(&addr);
-        p.btn(
-            4,
-            y,
-            34,
-            rh,
-            if bp {
-                "●"
-            } else if hot && s.regs["inDelaySlot"] == true {
-                "D"
+        if !bp && hot && s.regs["inDelaySlot"] == true {
+            p.btn(4, y, 34, rh, "D", 10000 + i, p.accent, 0);
+        } else {
+            let (icon, ink, size) = if bp {
+                (Icon::Dot, if s.muted { DIM } else { RED }, 17)
             } else if hot {
-                "▶"
+                (Icon::Play, p.accent, 13)
             } else {
-                "○"
-            },
-            10000 + i,
-            if bp && !s.muted {
-                RED
-            } else if hot {
-                p.accent
-            } else {
-                DIM
-            },
-            0,
-        );
+                (Icon::Breakpoint, mix(p.bg, DIM, 45), 11)
+            };
+            p.tool(
+                [4, y, 34, rh],
+                icon,
+                "",
+                "Toggle breakpoint",
+                10000 + i,
+                ink,
+                0,
+            )
+            .icon_size = size;
+        }
         p.mono(
             49,
             y,
@@ -898,12 +722,12 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         );
         let basic = strv(&r["basic"]).trim();
         let (op, rest) = basic.split_once(char::is_whitespace).unwrap_or((basic, ""));
-        p.mono(264, y, 62, rh, op, p.accent, 0);
-        p.mono(327, y, 181, rh, rest.trim(), GOLD, 0);
+        p.label(264, y, 62, rh, op, opcode, 4, 14, 0);
+        p.mono(327, y, source_x - 332, rh, rest.trim(), register, 0);
         p.mono(
-            514,
+            source_x,
             y,
-            width - 523,
+            width - source_x - 9,
             rh,
             format!(
                 "{:>3}  {}",
@@ -917,21 +741,32 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
     }
     if labels {
         p.fill(width, Y, 1, split - Y, p.edge);
-        p.label(width + 13, Y, 72, 35, "Labels", WHITE, 1, 14, 72);
-        p.btn(
-            width + 97,
-            Y + 4,
-            92,
-            27,
+        p.tool(
+            [width + 3, Y, 87, 35],
+            Icon::Tag,
+            "Labels",
+            "Hide labels",
+            72,
+            WHITE,
+            0,
+        )
+        .center = false;
+        let search = p.tool(
+            [width + 92, Y + 4, 99, 27],
+            Icon::Search,
             if s.label_filter.is_empty() {
-                "Filter…"
+                "Filter"
             } else {
                 &s.label_filter
             },
+            "Filter labels",
             94,
             MUTED,
             p.raised,
         );
+        search.center = false;
+        search.icon_size = 14;
+        search.font = 0;
         p.label(
             width + 13,
             Y + 35,
@@ -978,7 +813,11 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
                 85,
                 rh,
                 strv(&r["name"]),
-                if r["isData"] == true { CYAN } else { p.accent },
+                if r["isData"] == true {
+                    s.color("label")
+                } else {
+                    opcode
+                },
                 3000 + i,
             );
             p.mono(
@@ -993,21 +832,64 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         }
     }
     p.fill(0, split, right, 36, p.bar);
-    p.label(15, split, 122, 36, "Data segment", WHITE, 1, 14, 0);
-    p.btn(142, split + 4, 40, 28, "‹", 63, WHITE, 0);
-    p.btn(185, split + 4, 81, 28, "Base   ▾", 9, MUTED, p.raised);
-    p.btn(269, split + 4, 40, 28, "›", 64, WHITE, 0);
-    p.btn(317, split + 4, 136, 28, "Go to address…", 65, MUTED, 0);
-    p.btn(
-        right - 115,
-        split + 4,
-        99,
-        28,
-        ["Hex   ▾", "Decimal   ▾", "ASCII   ▾"][s.mem_mode],
-        68,
-        p.accent,
-        p.tint,
-    );
+    p.rule(0, split, right);
+    p.tool(
+        [3, split, 140, 36],
+        Icon::Memory,
+        "Data segment",
+        "",
+        0,
+        WHITE,
+        0,
+    )
+    .center = false;
+    p.tool(
+        [142, split + 4, 30, 28],
+        Icon::Left,
+        "",
+        "Previous memory block",
+        63,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    p.btn(174, split + 4, 79, 28, "Base   ▾", 9, WHITE, p.raised);
+    p.tool(
+        [255, split + 4, 30, 28],
+        Icon::Right,
+        "",
+        "Next memory block",
+        64,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    p.tool(
+        [299, split + 4, 142, 28],
+        Icon::Target,
+        "Go to address…",
+        "",
+        65,
+        MUTED,
+        0,
+    )
+    .icon_size = 14;
+    for (i, mode) in ["Hex", "Decimal", "ASCII"].into_iter().enumerate() {
+        let active = i == s.mem_mode;
+        p.btn(
+            right - 215 + i as i32 * 68,
+            split + 5,
+            67,
+            26,
+            mode,
+            290 + i,
+            if active { WHITE } else { MUTED },
+            if active { mix(p.raised, WHITE, 9) } else { 0 },
+        );
+    }
+    p.fill(0, split + 36, right, 25, mix(p.bg, p.bar, 82));
+    p.rule(0, split + 36, right);
+    p.rule(0, split + 60, right);
     s.cols = if right >= 892 { 8 } else { 4 };
     let cw = (right - 121) / s.cols as i32;
     p.caption(15, split + 36, 101, "Address");
@@ -1047,7 +929,12 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
             let changed = *addr == s.regs["lastWrittenDataAddress"]
                 && s.settings["dataSegmentHighlighting"] != false;
             if changed {
-                p.fill(x - 4, y, cw, 22, mix(p.bg, s.color("dataChange"), 20));
+                p.surface(
+                    [x - 4, y + 1, cw - 4, 20],
+                    mix(p.bg, s.color("dataChange"), 17),
+                    4,
+                    0,
+                );
             }
             p.mono(
                 x,
@@ -1056,7 +943,7 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
                 22,
                 v,
                 if changed {
-                    p.accent
+                    s.color("dataChange")
                 } else if n == 0 {
                     DIM
                 } else {
@@ -1080,20 +967,20 @@ fn reference(p: &mut Panel, s: &mut State, w: i32, end: i32) {
         })
         .collect::<Vec<_>>();
     p.label(26, Y + 11, 360, 42, "MIPS reference", WHITE, 1, 24, 0);
-    p.btn(
-        w - 379,
-        Y + 15,
-        238,
-        35,
+    p.tool(
+        [w - 379, Y + 15, 238, 35],
+        Icon::Search,
         if s.help_filter.is_empty() {
             "Search instructions…"
         } else {
             &s.help_filter
         },
+        "Search reference",
         62,
         MUTED,
         p.raised,
-    );
+    )
+    .center = false;
     p.btn(
         w - 125,
         Y + 15,
@@ -1206,7 +1093,7 @@ fn stats(p: &mut Panel, s: &State, w: i32, end: i32) {
     }
     for i in 0..2 {
         let x = 25 + i * (side + 20);
-        p.fill(x, Y + 72, side, h, p.bar);
+        p.surface([x, Y + 72, side, h], p.bar, 14, p.edge);
         p.label(
             x + 24,
             Y + 85,
@@ -1264,7 +1151,7 @@ fn stats(p: &mut Panel, s: &State, w: i32, end: i32) {
             let y = Y + 184 + j as i32 * ((h - 145) / 5);
             p.label(x + 24, y, 175, 22, *title, WHITE, 1, 14, 0);
             p.mono(x + side - 104, y, 90, 22, n.to_string(), MUTED, 0);
-            p.fill(x + 24, y + 27, side - 48, 6, p.raised);
+            p.surface([x + 24, y + 27, side - 48, 6], p.raised, 3, 0);
             p.fill(
                 x + 24,
                 y + 27,
@@ -1301,44 +1188,40 @@ fn appearance(p: &mut Panel, s: &State, w: i32, end: i32) {
         p.raised,
     );
     p.label(29, Y + 65, 240, 31, "Color theme", MUTED, 1, 15, 0);
-    let rh = ((end - Y - 112) / 7).clamp(40, 60);
+    let rh = ((end - Y - 112) / 7).clamp(40, 61);
     for (i, t) in s.palettes.iter().take(7).enumerate() {
-        let label = &strv(&t["name"]);
-        let accent = &(num(&t["accentHex"]) as u32);
-        let bg = &(num(&t["canvasHex"]) as u32);
         let y = Y + 101 + i as i32 * rh;
-        p.fill(
-            27,
-            y,
-            side,
-            rh - 5,
-            if s.theme == i { p.tint } else { p.bar },
+        let h = rh - 5;
+        let active = s.theme == i;
+        p.surface(
+            [27, y, side, h],
+            if active { p.tint } else { p.bar },
+            9,
+            if active { p.accent } else { 0 },
         );
-        p.fill(27, y, 5, rh - 5, *accent);
-        p.label(
-            48,
-            y,
-            side - 140,
-            rh - 5,
-            *label,
-            if s.theme == i { p.accent } else { WHITE },
-            1,
-            15,
-            140 + i,
-        );
-        p.btn(
-            side - 101,
-            y + 5,
-            88,
-            rh - 15,
-            "$t0   42",
-            140 + i,
-            *accent,
-            *bg,
-        );
-        if s.theme == i {
-            p.label(side - 5, y, 31, rh - 5, "✓", p.accent, 1, 16, 0);
+        for (j, k) in ["accentHex", "labelHex", "registerHex", "directiveHex"]
+            .into_iter()
+            .enumerate()
+        {
+            let c = num(&t[k]) as u32;
+            p.surface(
+                [43 + j as i32 * 16, y + (h - 14) / 2, 12, 14],
+                c.max(1),
+                4,
+                0,
+            );
         }
+        p.label(120, y, side - 140, h, strv(&t["name"]), WHITE, 1, 14, 0);
+        if active {
+            p.tool([side - 14, y, 32, h], Icon::Check, "", "", 0, p.accent, 0);
+        }
+        p.cells.push(Cell {
+            bounds: [27, y, side, h],
+            action: 140 + i,
+            tip: "Apply theme",
+            radius: 9,
+            ..Default::default()
+        });
     }
     p.label(
         x,
@@ -1367,12 +1250,12 @@ fn appearance(p: &mut Panel, s: &State, w: i32, end: i32) {
             if i == s.font { p.tint } else { p.bar },
         );
     }
-    p.fill(x, Y + 151, side - 5, 135, p.bar);
+    p.surface([x, Y + 151, side - 5, 135], p.bar, 10, p.edge);
     for (i, (line, c)) in [
-        ("# Sum two registers", GREEN),
-        ("main:", CYAN),
-        ("    addu  $t2, $t0, $t1", p.accent),
-        ("    jr    $ra", GOLD),
+        ("# Sum two registers", s.color("comment")),
+        ("main:", s.color("label")),
+        ("    addu  $t2, $t0, $t1", s.color("opcode")),
+        ("    jr    $ra", s.color("register")),
     ]
     .iter()
     .enumerate()
@@ -1392,7 +1275,7 @@ fn appearance(p: &mut Panel, s: &State, w: i32, end: i32) {
     p.label(
         x,
         Y + 306,
-        200,
+        side - 197,
         36,
         format!("Editor size   ·   {} pt", 12 + s.zoom),
         WHITE,
@@ -1648,7 +1531,7 @@ fn lab(p: &mut Panel, s: &State, w: i32, end: i32) {
             23,
             0,
         );
-        p.fill(left, y + 52, left - 30, 144, p.bar);
+        p.surface([left, y + 52, left - 30, 144], p.bar, 10, p.edge);
         for (n, line) in strv(&snap["mmioDisplayText"])
             .lines()
             .rev()
@@ -1727,138 +1610,169 @@ fn lab(p: &mut Panel, s: &State, w: i32, end: i32) {
     }
 }
 fn tour(p: &mut Panel, s: &State, w: i32, end: i32) {
-    let width = (w - 84).min(1100);
+    let width = (w - 52).min(928);
     let x = (w - width) / 2;
-    let y = Y + ((end - Y - 400) / 2).max(8);
+    let y = Y + ((end - Y - 388) / 2).max(8);
     let side = width / 2;
-    let code_x = x + side + 18;
-    let cw = side - 18;
+    let code = x + side;
+    let cw = side - 24;
+    let left = x + 28;
+    p.surface([x, y, width, 388], p.bar, 20, mix(p.bar, WHITE, 14));
     p.label(
-        x,
-        y,
-        side,
-        24,
-        "MARS     /     QUICK TOUR",
-        p.accent,
-        1,
-        13,
-        0,
-    );
-    p.label(
-        x,
-        y + 32,
-        side,
-        54,
-        "Run your first program",
+        left,
+        y + 21,
+        side - 40,
+        44,
+        "Welcome to MARS",
         WHITE,
         1,
-        if side > 445 { 36 } else { 29 },
+        29,
         0,
     );
-    for (i, (a, b)) in [
-        ("Choose a number", "Change the value loaded into $a0."),
+    p.label(
+        left,
+        y + 67,
+        side - 40,
+        26,
+        "Print your first number in MIPS.",
+        MUTED,
+        0,
+        16,
+        0,
+    );
+    for (i, (icon, title, hint)) in [
         (
-            "Assemble   ·   F3",
-            "Translate the five instructions into machine code.",
+            Icon::File,
+            "Choose a number",
+            "Use − or + to change the value in $a0.",
         ),
-        ("Run   ·   F5", "Read the printed number in Run I/O."),
         (
-            "Step   ·   F7     /     Backstep   ·   F8",
-            "Watch registers change one instruction at a time.",
+            Icon::Assemble,
+            "Assemble   F3",
+            "Translate Print.asm into machine code.",
+        ),
+        (Icon::Play, "Run   F5", "Find your number in Run I/O."),
+        (
+            Icon::Step,
+            "Step   F7     Backstep   F8",
+            "Follow each change in Registers.",
         ),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
-        let row = y + 109 + i as i32 * 61;
-        p.btn(
-            x,
-            row + 4,
-            34,
-            34,
-            format!("0{}", i + 1),
-            0,
-            p.accent,
-            p.tint,
-        );
-        p.label(x + 51, row, side - 51, 22, *a, WHITE, 1, 16, 0);
-        p.label(x + 51, row + 23, side - 51, 22, *b, MUTED, 0, 14, 0);
+        let row = y + 108 + i as i32 * 53;
+        p.tool([left, row + 5, 32, 32], icon, "", "", 0, p.accent, p.tint)
+            .radius = 9;
+        p.label(left + 45, row, side - 81, 22, title, WHITE, 1, 15, 0);
+        p.label(left + 45, row + 21, side - 81, 21, hint, MUTED, 0, 13, 0);
     }
-    p.btn(x, y + 365, 166, 38, "Open example", 93, p.bg, p.accent);
-    p.btn(x + 182, y + 365, 141, 38, "Skip tour", 40, MUTED, 0);
-    p.fill(code_x, y + 4, cw, 389, p.bar);
-    p.fill(code_x, y + 4, cw, 3, p.accent);
-    p.label(code_x + 21, y + 10, 162, 43, "Print.asm", WHITE, 1, 15, 0);
-    p.btn(code_x + cw - 145, y + 15, 35, 31, "−", 88, WHITE, p.raised);
+    p.btn(left, y + 331, 142, 35, "Open example", 93, p.bg, p.accent);
+    p.btn(left + 152, y + 331, 101, 35, "Skip tour", 40, MUTED, 0);
+    p.surface([code, y + 24, cw, 340], p.raised, 13, p.edge);
+    p.tool(
+        [code + 6, y + 26, 136, 44],
+        Icon::File,
+        "Print.asm",
+        "",
+        0,
+        WHITE,
+        0,
+    )
+    .center = false;
+    p.btn(code + cw - 130, y + 34, 31, 28, "−", 88, WHITE, p.bar);
     p.btn(
-        code_x + cw - 105,
-        y + 15,
+        code + cw - 96,
+        y + 34,
         48,
-        31,
+        28,
         s.tour.to_string(),
         0,
         p.accent,
         0,
     );
-    p.btn(code_x + cw - 50, y + 15, 35, 31, "+", 89, WHITE, p.raised);
-    p.fill(code_x + 1, y + 56, cw - 2, 247, mix(p.bg, p.bar, 20));
-    for (i, line) in [
-        ".text",
-        ".globl main",
-        "main:",
-        "    addi  $a0, $zero, N",
-        "    addi  $v0, $zero, 1",
-        "    syscall",
-        "    addi  $v0, $zero, 10",
-        "    syscall",
+    p.tool(
+        [code + cw - 45, y + 34, 31, 28],
+        Icon::Add,
+        "",
+        "Increase number",
+        89,
+        WHITE,
+        p.bar,
+    )
+    .icon_size = 13;
+    p.fill(code + 1, y + 72, cw - 2, 238, p.bg);
+    let n = s.tour.to_string();
+    for (i, (name, value)) in [
+        (".text", ""),
+        (".globl main", ""),
+        ("main:", ""),
+        ("addi", n.as_str()),
+        ("addi", "1"),
+        ("syscall", ""),
+        ("addi", "10"),
+        ("syscall", ""),
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
-        let row = y + 72 + i as i32 * 27;
+        let row = y + 87 + i as i32 * 26;
         if i == 3 {
-            p.fill(code_x + 1, row, cw - 2, 27, p.tint);
+            p.fill(code + 1, row, cw - 2, 26, p.tint);
+            p.fill(code + 1, row, 3, 26, p.accent);
         }
-        p.mono(code_x + 21, row, 29, 27, (i + 1).to_string(), DIM, 0);
-        p.label(
-            code_x + 55,
+        p.mono(
+            code + 18,
             row,
-            cw - 62,
-            27,
-            line.replace('N', &s.tour.to_string()),
-            match i {
-                0 | 1 => 0xc5a4ff,
-                2 => CYAN,
-                3 | 5 | 7 => p.accent,
-                _ => WHITE,
-            },
-            2,
+            23,
+            26,
+            (i + 2).to_string(),
+            if i == 3 { p.accent } else { DIM },
+            0,
+        );
+        let fg = s.color(match i {
+            0 | 1 => "directive",
+            2 => "label",
+            _ => "opcode",
+        });
+        let dx = if i < 3 { 42 } else { 74 };
+        p.label(
+            code + dx,
+            row,
+            if value.is_empty() { 125 } else { 48 },
+            26,
+            name,
+            fg,
+            4,
             16,
             0,
         );
+        if !value.is_empty() {
+            p.label(
+                code + 126,
+                row,
+                110,
+                26,
+                if i == 3 { "$a0, $zero," } else { "$v0, $zero," },
+                s.color("register"),
+                2,
+                16,
+                0,
+            );
+            p.label(code + 237, row, 53, 26, value, s.color("number"), 2, 16, 0);
+        }
     }
-    p.label(
-        code_x + 20,
-        y + 315,
-        cw - 34,
-        26,
+    p.tool(
+        [code + 6, y + 310, 170, 54],
+        Icon::Terminal,
         "Expected output",
+        "",
+        0,
         MUTED,
-        1,
-        13,
         0,
-    );
-    p.label(
-        code_x + 20,
-        y + 341,
-        cw - 34,
-        36,
-        s.tour.to_string(),
-        GREEN,
-        2,
-        23,
-        0,
-    );
+    )
+    .center = false;
+    p.label(code + cw - 65, y + 310, 54, 54, n, GREEN, 4, 21, 0);
 }
 fn studio(p: &mut Panel, s: &State, w: i32, end: i32) {
     let t = &s.palettes[s.theme];
@@ -1892,7 +1806,7 @@ fn studio(p: &mut Panel, s: &State, w: i32, end: i32) {
         let row = Y + 91 + (i / 4) as i32 * rh;
         let x = 30 + i as i32 % 4 * width;
         let color = s.color(k);
-        p.fill(x, row, width - 10, rh - 6, p.bar);
+        p.surface([x, row, width - 10, rh - 6], p.bar, 9, p.edge);
         p.btn(
             x + 9,
             row + 8,

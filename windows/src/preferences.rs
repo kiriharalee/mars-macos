@@ -36,6 +36,36 @@ pub(super) const FLAGS: [(&str, &str); 10] = [
 pub(super) fn palettes() -> Vec<Value> {
     serde_json::from_str(include_str!("../themes.json")).unwrap()
 }
+// 4.5.3 saved even untouched built-ins. Compare the whole record because
+// editing an existing palette in Theme Studio does not change its ID.
+fn original_obsidian() -> Value {
+    json!({
+        "id": "martian_obsidian",
+        "name": "Martian Obsidian",
+        "tagline": "Signature dark volcanic slate with luminous ember accents",
+        "accentHex": 0xFF5A36,
+        "canvasHex": 0x110E13,
+        "gutterHex": 0x0C0A0E,
+        "surfaceHex": 0x161219,
+        "elevatedHex": 0x1E1822,
+        "caretHex": 0xFF6B47,
+        "textHex": 0xF2ECEE,
+        "commentHex": 0x78A088,
+        "directiveHex": 0xD685FF,
+        "opcodeHex": 0xFF7B54,
+        "registerHex": 0xFFC56C,
+        "labelHex": 0x5CE1E6,
+        "stringHex": 0xFF8CA5,
+        "numberHex": 0x99B6FF,
+        "pcHighlightHex": 0xFF5A36,
+        "regChangeHex": 0x3BD671,
+        "dataChangeHex": 0x4EA1FF,
+        "selectionHex": 0x4D2926,
+        "searchMatchHex": 0xF5C242,
+        "mutedTextHex": 0xA89EA4,
+        "isCustom": false,
+    })
+}
 fn valid(t: &Value) -> bool {
     t["name"].is_string()
         && COLORS
@@ -61,6 +91,9 @@ impl State {
     pub(super) fn init_settings(&mut self, cfg: &Value) {
         self.palettes = palettes();
         for (i, t) in list(&cfg["themes"]).iter().enumerate().take(100) {
+            if i == 0 && *t == original_obsidian() {
+                continue;
+            }
             if valid(t) {
                 if i < 7 {
                     self.palettes[i] = t.clone()
@@ -304,5 +337,36 @@ impl Workspace {
         }
         self.prefs();
         self.apply_style();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refreshes_only_the_untouched_builtin() {
+        let mut saved = palettes();
+        saved[0] = original_obsidian();
+        let mut imported = original_obsidian();
+        imported["isCustom"] = json!(true);
+        saved.push(imported.clone());
+        let mut s = State::default();
+        s.init_settings(&json!({"themes": saved, "theme": 7}));
+        assert_eq!(s.palettes[0], palettes()[0]);
+        assert_ne!(s.palettes[0], original_obsidian());
+        assert_eq!(s.theme, 7);
+        assert_eq!(s.palettes[7], imported);
+    }
+
+    #[test]
+    fn preserves_edits_to_the_original_palette() {
+        for (key, value) in [("name", json!("Custom")), ("caretHex", json!(0x123456))] {
+            let mut saved = original_obsidian();
+            saved[key] = value;
+            let mut s = State::default();
+            s.init_settings(&json!({"themes": [saved]}));
+            assert_eq!(s.palettes[0], saved);
+        }
     }
 }

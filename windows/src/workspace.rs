@@ -234,47 +234,26 @@ impl Workspace {
         }
         app.apply_style();
         if app.s.flag("tips") {
-            app.log("Welcome to MARS.   F3   Assemble     F5   Run     F7   Step     F8   Backstep     F1   Reference\n");
+            app.log("F3 Assemble    F5 Run    F7 Step    F8 Backstep    F1 Reference\n");
         }
         app
     }
     fn apply_style(&mut self) {
         let s = &self.s;
-        let bg = s.color("canvas");
-        let accent = s.color("accent");
+        // Windows 11 can extend the menu surface into the system caption.
+        // Older DWM versions keep the native dark title bar.
+        let caption = s.color("surface").swap_bytes() >> 8;
+        unsafe {
+            DwmSetWindowAttribute(self.host, 35, &caption as *const _ as _, 4);
+        }
         let font = s.options["typeface"].as_str().unwrap_or(FONTS[s.font]);
+        let color = |key: &str| s.color(key);
         for doc in &s.docs {
-            doc.edit.style(bg, accent, (12 + s.zoom) as _, true, font);
             let e = doc.edit;
-            let bgr = |key| (s.color(key).swap_bytes() >> 8) as usize;
-            for (i, k) in [
-                "text",
-                "comment",
-                "string",
-                "label",
-                "register",
-                "directive",
-                "number",
-                "opcode",
-            ]
-            .iter()
-            .enumerate()
-            {
-                e.send(SCI_STYLESETFORE, i, bgr(k));
-            }
-            e.send(SCI_SETCARETFORE, bgr("caret"), 0);
-            e.send(SCI_SETSELBACK, 1, bgr("selection"));
-            e.send(SCI_STYLESETFORE, 33, bgr("mutedText"));
-            e.send(SCI_STYLESETBACK, 33, bgr("gutter"));
-            e.send(SCI_SETMARGINBACKN, 1, bgr("gutter"));
+            e.style((12 + s.zoom) as _, true, font, color);
+            e.line_numbers(s.flag("numbers"));
             e.send(SCI_SETCARETLINEVISIBLE, s.flag("current") as _, 0);
-            if !s.flag("numbers") {
-                e.send(SCI_SETMARGINWIDTHN, 0, 0);
-            }
             e.send(SCI_SETTABWIDTH, s.tabsize(), 0);
-            e.send(SCI_INDICSETSTYLE, 9, 7);
-            e.send(SCI_INDICSETFORE, 9, bgr("searchMatch"));
-            e.send(SCI_INDICSETALPHA, 9, 58);
             e.send(
                 SCI_SETCARETSTYLE,
                 if num(&s.options["cursor"]) == 2 { 2 } else { 1 },
@@ -297,9 +276,7 @@ impl Workspace {
             effects::configure(e, s);
         }
         for ed in self.logs.into_iter().chain([self.input]) {
-            ed.style(bg, accent, (11 + s.zoom) as _, false, font);
-            ed.send(SCI_SETMARGINLEFT, 0, 10);
-            ed.send(SCI_SETWRAPMODE, 1, 0);
+            ed.style((11 + s.zoom) as _, false, font, color);
         }
         self.analyze(false);
     }
@@ -336,6 +313,9 @@ impl Workspace {
     }
     fn analyze(&mut self, complete: bool) {
         self.s.caret = None;
+        if !complete {
+            self.ed().line_numbers(self.s.flag("numbers"));
+        }
         if complete && self.ed().get(SCI_GETLENGTH) > 300_000 {
             return;
         }

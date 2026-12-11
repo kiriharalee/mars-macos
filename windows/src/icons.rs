@@ -1,0 +1,92 @@
+// One 20-unit grid for the toolbar, tabs, inspector and debugger. These are
+// paths rather than font glyphs so their size and baseline don't depend on
+// the user's Windows version or installed fonts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Icon {
+    Assemble,
+    Play,
+    Pause,
+    Stop,
+    Step,
+    Back,
+    Reset,
+    Speed,
+    LeftPane,
+    BottomPane,
+    RightPane,
+    Book,
+    Palette,
+    Chart,
+    File,
+    Folder,
+    Add,
+    Close,
+    Down,
+    Up,
+    Left,
+    Right,
+    Check,
+    Search,
+    Format,
+    Smart,
+    Messages,
+    Terminal,
+    Copy,
+    Clear,
+    Settings,
+    Chip,
+    Memory,
+    Target,
+    Tag,
+    Breakpoint,
+    Dot,
+    Warning,
+}
+
+impl Icon {
+    pub fn filled(self) -> bool {
+        matches!(self, Self::Play | Self::Pause | Self::Stop | Self::Dot)
+    }
+
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Assemble => "M2 16l9-9 2 2-9 9zM7 5l3-3h3l5 5-3 3-5-5z",
+            Self::Play => "M4 3Q4 1.5 5.5 2.3L17 9Q18.5 10 17 11L5.5 17.7Q4 18.5 4 17Z",
+            Self::Pause => "M4 3h4v14H4zM12 3h4v14h-4z",
+            Self::Stop => "M5 3H15Q17 3 17 5V15Q17 17 15 17H5Q3 17 3 15V5Q3 3 5 3Z",
+            Self::Step => "M2 10h11m-5-5 5 5-5 5M17 3v14",
+            Self::Back => "M18 10H7m5-5-5 5 5 5M3 3v14",
+            Self::Reset => "M3 4v5h5M3 9a7 7 0 1 1 1 5",
+            Self::Speed => "M3 15a8 8 0 1 1 14 0H3zM10 11l4-5M10 11v.4",
+            Self::LeftPane => "M4 3h12q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM7 3v14",
+            Self::BottomPane => "M4 3h12q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM2 12h16",
+            Self::RightPane => "M4 3h12q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM13 3v14",
+            Self::Book => "M10 5Q6 2 2 4v12q4-2 8 1 4-3 8-1V4q-4-2-8 1v12",
+            Self::Palette => "M10 2a8 8 0 0 0 0 16c4 0-1-5 4-5h1c5 0 4-11-5-11ZM6 8h.4M10 5.5h.4M14 8h.4M5.5 12h.4",
+            Self::Chart => "M3 3v14h15M7 13V9m4 4V4m4 9V7",
+            Self::File => "M5 2h6l5 5v10q0 1-1 1H5q-1 0-1-1V3q0-1 1-1ZM11 2v5h5M7 11h6m-6 3h5",
+            Self::Folder => "M2 5q0-2 2-2h4l2 3h6q2 0 2 2v7q0 2-2 2H4q-2 0-2-2zM2 9h16",
+            Self::Add => "M3 10h14M10 3v14",
+            Self::Close => "M4 4l12 12M4 16 16 4",
+            Self::Down => "M4 7l6 6 6-6",
+            Self::Up => "M4 13l6-6 6 6",
+            Self::Left => "M13 4l-6 6 6 6",
+            Self::Right => "M7 4l6 6-6 6",
+            Self::Check => "M3 10l5 5 9-10",
+            Self::Search => "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM13 13l5 5",
+            Self::Format => "M2 4h16M6 8h9M6 12h12M2 16h11",
+            Self::Smart => "M8 4Q8 11 2 11q6 0 6 7 0-7 6-7-6 0-6-7ZM15 2v6M12 5h6",
+            Self::Messages => "M2 4h16M2 8h11M2 12h14M2 16h8",
+            Self::Terminal => "M4 3h12q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM5 7l3 3-3 3m5 0h4",
+            Self::Copy => "M7 7h10v11H7zM4 13H3V2h10v2",
+            Self::Clear => "M2 5h16M7 5V2h6v3M4 5l1 12q0 1 1 1h8q1 0 1-1l1-12M8 9v5m4-5v5",
+            Self::Settings => "M2 5h3m4 0h9M2 15h9m4 0h3M9 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM15 15a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z",
+            Self::Chip => "M4 4h12v12H4zM8 8h4v4H8zM7 2v2m6-2v2M7 16v2m6-2v2M2 7h2m-2 6h2M16 7h2m-2 6h2",
+            Self::Memory => "M2 5h16v9H2zM5 14v2m5-2v2m5-2v2M6 8v3m4-3v3m4-3v3",
+            Self::Target => "M16.5 10a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM10 1v5m0 8v5M1 10h5m8 0h5",
+            Self::Tag => "M2 10V3h8l8 8-7 7zM6 7h.4",
+            Self::Breakpoint | Self::Dot => "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Z",
+            Self::Warning => "M10 2l8.5 15H1.5zM10 8v3m0 3v.1",
+        }
+    }
+}

@@ -1,4 +1,4 @@
-MARS for Windows 4.5.3                              Windows x64
+MARS for Windows 4.5.4                              Windows x64
 
 Extract the entire ZIP to a folder you own. Launch MARS.exe.
 Keep runtime, mars-backend.jar and help next to the application.
@@ -13,7 +13,7 @@ display settings and run speed. See Help > Quick tour for a walkthrough.
 MIPS programs can access files with your permissions. Run trusted source.
 
 Windows guide and source
-https://github.com/kiriharalee/mars-macos/blob/v4.5.3/docs/WINDOWS.md
+https://github.com/kiriharalee/mars-macos/blob/v4.5.4/docs/WINDOWS.md
 
 MARS 4.5, Scintilla, Native Shell and the bundled Temurin Java runtime
 include their own licenses. See licenses, LICENSE and runtime/legal.

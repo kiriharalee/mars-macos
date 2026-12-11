@@ -1,6 +1,10 @@
 // The Win32 host owns document HWNDs. NSH owns the workspace chrome and
 // debugger, rendered by Direct2D on the same native window thread.
-use nsh_core::prelude::*;
+use crate::icons::Icon;
+use nsh_core::{
+    canvas::{svg_path, FillRule, LineCap, LineJoin},
+    prelude::*,
+};
 use nsh_platform_windows::{windows::Win32::Foundation::HWND, App, AppOptions, AppView, Root};
 use std::{rc::Rc, sync::OnceLock};
 use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -16,7 +20,13 @@ pub struct Cell {
     pub font: u8,
     pub size: i32,
     pub center: bool,
+    pub right: bool,
     pub radius: i32,
+    pub border: u32,
+    pub icon: Option<Icon>,
+    pub icon_color: u32,
+    pub icon_size: i32,
+    pub tip: &'static str,
 }
 #[derive(Clone, Default, PartialEq)]
 pub struct Frame {
@@ -63,23 +73,71 @@ fn control(host: usize, c: Cell, z: f32) -> AnyElement {
     if c.radius > 0 {
         el = el.rounded(unit(c.radius));
     }
+    if c.border != 0 {
+        el = el.border_1().border_color(rgb(c.border));
+    }
+    if !c.tip.is_empty() {
+        el = el.tooltip(
+            view()
+                .bg(rgb(0x343740))
+                .border_1()
+                .border_color(rgb(0x51545c))
+                .rounded(unit(6))
+                .px(unit(9))
+                .py(unit(5))
+                .child(text(c.tip).text_size(unit(12)).text_color(rgb(0xf2f4fa))),
+        );
+    }
     if c.action != 0 {
         let cmd = c.action;
+        let name = if c.tip.is_empty() {
+            c.label.clone()
+        } else {
+            c.tip.into()
+        };
         el = el
             .cursor_pointer()
             .role(AccessibilityRole::Button)
-            .label(c.label.clone())
+            .label(name)
+            .transition_colors()
+            .duration(110.)
             .hover(|s| {
-                s.bg(rgb(if c.bg == 0 {
-                    0x39404f
+                if c.bg == 0 {
+                    s.bg(rgba(0xffffff15))
                 } else {
-                    mix(c.bg, 0xffffff, 12)
-                }))
+                    s.bg(rgb(mix(c.bg, 0xffffff, 10)))
+                }
             })
             .active(|s| s.opacity(0.72))
             .on_press(move || unsafe {
                 PostMessageW(host as _, super::ACTION, cmd, 0);
             });
+    }
+    if let Some(icon) = c.icon {
+        let size = if c.icon_size == 0 { 16 } else { c.icon_size };
+        let color = rgb(if c.icon_color == 0 {
+            c.fg
+        } else {
+            c.icon_color
+        });
+        let path = svg_path(icon.path());
+        let k = size as f32 * z / 20.;
+        let paint = Painter::new().scale(k, k);
+        let paint = if icon.filled() {
+            paint.fill_color(color).fill_path(&path, FillRule::NonZero)
+        } else {
+            paint
+                .stroke_color(color)
+                .line_width(1.65)
+                .line_cap(LineCap::Round)
+                .line_join(LineJoin::Round)
+                .stroke_path(&path)
+        };
+        el = el.flex_row().items_center().gap(unit(7));
+        if !c.center {
+            el = el.justify_start().pl(unit(10)).pr(unit(6));
+        }
+        el = el.child(canvas(paint).w(unit(size)).h(unit(size)).flex_none());
     }
     if !c.label.is_empty() {
         let mut t = text(c.label)
@@ -87,14 +145,17 @@ fn control(host: usize, c: Cell, z: f32) -> AnyElement {
             .text_size(unit(c.size))
             .truncate()
             .font_family(match c.font {
-                2 => "Consolas",
-                3 => "Segoe MDL2 Assets",
+                2 | 4 => "Consolas",
                 _ => "Segoe UI",
             });
         if c.font == 1 {
             t = t.font_weight(FontWeight::SEMIBOLD)
+        } else if c.font == 4 {
+            t = t.font_weight(FontWeight::BOLD)
         }
-        if c.center {
+        if c.right {
+            t = t.text_right()
+        } else if c.center && c.icon.is_none() {
             t = t.text_center()
         }
         el = el.child(t);

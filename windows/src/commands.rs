@@ -691,7 +691,7 @@ impl Workspace {
                 self.log("\nQuick tour   ·   Double a number\n1. Press F3 to assemble. Press F5 to run.\n2. Type 21 and press Enter. Look for 42 in Run I/O.\n3. Press F12 to reset. Try F7 and F8 to watch the registers change.\n");
             }
             54 => {
-                alert(self.host,"MARS for Windows  4.5.3\nMIPS Assembler and Runtime Simulator\n\nRust · Native Shell · Scintilla\nMARS 4.5 by Pete Sanderson and Kenneth Vollmar",MB_ICONINFORMATION);
+                alert(self.host,concat!("MARS for Windows  ",env!("CARGO_PKG_VERSION"),"\nMIPS Assembler and Runtime Simulator\n\nRust · Native Shell · Scintilla\nMARS 4.5 by Pete Sanderson and Kenneth Vollmar"),MB_ICONINFORMATION);
             }
             55 | 56 => {
                 self.s.io = id == 56;
@@ -724,6 +724,7 @@ impl Workspace {
             }
             65 => self.ask(id, "Memory address", &word(self.s.base, true)),
             68 => self.s.mem_mode = (self.s.mem_mode + 1) % 3,
+            290..=292 => self.s.mem_mode = id - 290,
             69 => self.jump(num(&self.s.regs["pc"])),
             72 => self.set(
                 "labelWindowVisibility",
