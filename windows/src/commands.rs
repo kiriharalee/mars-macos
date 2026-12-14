@@ -5,6 +5,13 @@ pub(super) const STEP: usize = 32;
 pub(super) const BACK: usize = 33;
 pub(super) const RESET: usize = 36;
 pub(super) const INPUT: usize = 90;
+pub(super) const REFRESH_FILES: usize = 98;
+pub(super) const FILTER_FILES: usize = 99;
+pub(super) const CLEAR_FILES: usize = 118;
+// Direct window actions have a wider ID than native menu commands.
+pub(super) const PROJECT_FILE: usize = 100_000_000;
+pub(super) const JUMP_LABEL: usize = 200_000_000;
+pub(super) const SELECT_TAB: usize = 300_000_000;
 pub(super) const SETTINGS: [(&str, &str); 14] = [
     ("extendedAssembler", "Extended instructions"),
     ("assembleOnOpen", "Assemble on open"),
@@ -321,7 +328,21 @@ impl Workspace {
                 .docs
                 .iter()
                 .enumerate()
-                .map(|(i, d)| (1000 + i, d.name.clone(), s.tab == i))
+                .map(|(i, d)| {
+                    let mut title = d.name.clone();
+                    if d.dirty() {
+                        title.push_str(" •");
+                    }
+                    if s.docs
+                        .iter()
+                        .any(|other| other.name == d.name && other.edit != d.edit)
+                    {
+                        if let Some(parent) = d.path.as_ref().and_then(|p| p.parent()) {
+                            title.push_str(&format!("    {}", parent.display()));
+                        }
+                    }
+                    (SELECT_TAB + i, title, s.tab == i)
+                })
                 .collect(),
             71 => {
                 let text = self.ed().value();
@@ -520,7 +541,7 @@ impl Workspace {
         let i = self.s.tab;
         let locked = self.s.running || self.s.busy;
         if locked
-            && matches!(id,10..=15|17..=18|22|24..=25|30..=33|36|50|100..=115|200..=222|1000..=2999|5000..=9999)
+            && matches!(id,10..=15|17..=18|22|24..=25|30..=33|36|50|100..=115|200..=222|5000..=9999)
         {
             return;
         }
@@ -661,10 +682,19 @@ impl Workspace {
             42 => self.s.regs_visible = !self.s.regs_visible,
             43 => self.s.console = !self.s.console,
             44 => {
-                if self.s.project.is_empty() {
-                    self.command(12)
-                } else {
-                    self.s.sidebar = !self.s.sidebar
+                self.s.sidebar = !self.s.sidebar;
+                self.s.filtering = false;
+                if self.s.sidebar {
+                    self.s.page = Page::Edit;
+                    if self.s.folder.is_none() {
+                        if let Some(path) = self.s.docs[i].path.clone() {
+                            if let Some(parent) = path.parent() {
+                                self.folder(parent);
+                            }
+                        }
+                    } else {
+                        self.refresh_project();
+                    }
                 }
             }
             45 => self.s.page = Page::Appearance,
@@ -787,6 +817,10 @@ impl Workspace {
                 self.s.reg_filter.clear();
                 self.s.reg_mode = 0;
             }
+            123..=125 => {
+                self.s.label_group = id - 123;
+                self.s.label_top = 0;
+            }
             130..=132 => {
                 self.s.help_group = id - 130;
                 self.s.help_top = 0;
@@ -852,15 +886,30 @@ impl Workspace {
                     }
                 }
             }
-            1000..=1999 => self.switch(id - 1000),
-            2000..=2999 => {
-                if let Some(p) = self.s.project.get(id - 2000) {
-                    self.open(p.clone());
+
+            REFRESH_FILES => self.refresh_project(),
+            FILTER_FILES
+                if self.s.sidebar && self.s.page == Page::Edit && !self.s.project.is_empty() =>
+            {
+                self.s.filtering = true;
+                self.file_search.load(&self.s.project_filter);
+                self.file_search.get(SCI_SELECTALL);
+            }
+            CLEAR_FILES => {
+                self.s.filtering = false;
+                self.s.filter_files(String::new());
+            }
+            SELECT_TAB.. => self.switch(id - SELECT_TAB),
+            JUMP_LABEL.. => {
+                if let Some(r) = self.s.labels.get(id - JUMP_LABEL) {
+                    self.jump(num(&r["address"]));
                 }
             }
-            3000..=3999 => {
-                if let Some(r) = self.s.labels.get(id - 3000) {
-                    self.jump(num(&r["address"]));
+            PROJECT_FILE.. => {
+                if !locked {
+                    if let Some(p) = self.s.project.get(id - PROJECT_FILE) {
+                        self.open(p.clone());
+                    }
                 }
             }
             5000..=5127 => {

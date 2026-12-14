@@ -34,8 +34,8 @@ mkdir -p "$CONTENTS/Resources/licenses"
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/THIRD_PARTY.md" "$ROOT_DIR/MARS/MARSlicense.txt" \
     "$ROOT_DIR/backend/build/MARS-credits.txt" "$CONTENTS/Resources/licenses/"
 
-MARS_SHORT_VERSION="${MARS_SHORT_VERSION:-4.5.5}"
-MARS_BUNDLE_VERSION="${MARS_BUNDLE_VERSION:-4.5.5}"
+MARS_SHORT_VERSION="${MARS_SHORT_VERSION:-4.5.6}"
+MARS_BUNDLE_VERSION="${MARS_BUNDLE_VERSION:-4.5.6}"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

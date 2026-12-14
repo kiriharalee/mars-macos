@@ -3,6 +3,10 @@
 // the user's Windows version or installed fonts.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
+    Mars,
+    Code,
+    Table,
+    Edit,
     Assemble,
     Play,
     Pause,
@@ -45,11 +49,18 @@ pub enum Icon {
 
 impl Icon {
     pub fn filled(self) -> bool {
-        matches!(self, Self::Play | Self::Pause | Self::Stop | Self::Dot)
+        matches!(
+            self,
+            Self::Play | Self::Pause | Self::Stop | Self::Dot | Self::Mars
+        )
     }
 
     pub fn path(self) -> &'static str {
         match self {
+            Self::Mars => "M.8 15.7L4.6 5.4C5.2 3.6 7.4 3.6 8.1 5.4L10 10.3 11.9 5.4C12.6 3.6 14.8 3.6 15.4 5.4L19.2 15.7H15.4L13.7 10.2 11.6 15.7H8.4L6.3 10.2 4.6 15.7Z",
+            Self::Code => "M6 5l-5 5 5 5m8-10 5 5-5 5M12 2 8 18",
+            Self::Table => "M4 3h12q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V5q0-2 2-2ZM2 8h16M8 8v9",
+            Self::Edit => "M3 13L13 3q1-1 2 0l2 2q1 1 0 2L7 17l-5 1zM11 5l4 4",
             Self::Assemble => "M2 16l9-9 2 2-9 9zM7 5l3-3h3l5 5-3 3-5-5z",
             Self::Play => "M4 3Q4 1.5 5.5 2.3L17 9Q18.5 10 17 11L5.5 17.7Q4 18.5 4 17Z",
             Self::Pause => "M4 3h4v14H4zM12 3h4v14h-4z",

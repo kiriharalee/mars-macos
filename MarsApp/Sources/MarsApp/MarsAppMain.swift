@@ -773,6 +773,44 @@ struct MarsMacApp: App {
         mainWin?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
 
+        if ProcessInfo.processInfo.environment["MARS_QA_PROJECT_ONLY"] == "1" {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let folder = root.appendingPathComponent("Examples")
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: root) }
+                for template in MipsTemplate.all.dropLast() {
+                    try template.code.write(to: folder.appendingPathComponent(template.filename), atomically: true, encoding: .utf8)
+                }
+                workspace.settings.assembleOnOpen = false
+                workspace.setWorkspaceFolder(folder)
+                let hello = folder.appendingPathComponent("hello.asm")
+                let fibonacci = folder.appendingPathComponent("fibonacci.asm")
+                workspace.openFile(url: hello)
+                workspace.openFile(url: fibonacci)
+                let selected = workspace.activeDocumentId
+                workspace.selectPreviousTab()
+                workspace.settings.assembleOnOpen = true
+                workspace.openFile(url: fibonacci, fromProject: true)
+                precondition(workspace.documents.count == 2 && workspace.activeDocumentId == selected)
+                await snapWindow(mainWin, name: "Project")
+                precondition(workspace.mode == .edit && !workspace.executionState.assembled)
+                workspace.settings.assembleOnOpen = false
+                workspace.closeDocument()
+                precondition(workspace.documents.count == 1 && workspace.activeDocument?.displayName == "hello.asm")
+                precondition(workspace.workspaceFiles.contains { MarsWorkspace.isSameFile($0, fibonacci) })
+                await snapWindow(mainWin, name: "AfterClose")
+                for _ in 0..<10 { workspace.newDocument() }
+                workspace.openFile(url: fibonacci, fromProject: true)
+                await snapWindow(mainWin, name: "Overflow")
+            } catch {
+                assertionFailure("Project QA failed: \(error)")
+            }
+            workspace.shutdown()
+            NSApp.terminate(nil)
+            return
+        }
+
         if ProcessInfo.processInfo.environment["MARS_QA_POPOVERS_ONLY"] == "1" {
             // Capture each toolbar popover window directly!
             workspace.showThemeFXPopover = true

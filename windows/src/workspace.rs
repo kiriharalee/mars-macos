@@ -97,6 +97,7 @@ enum Page {
 struct State {
     caret: Option<(usize, usize)>,
     label_filter: String,
+    label_group: usize,
     label_sort: bool,
     first: bool,
     tour: i32,
@@ -136,6 +137,11 @@ struct State {
     label_top: usize,
     project: Vec<PathBuf>,
     project_top: usize,
+    project_rows: Vec<usize>,
+    project_filter: String,
+    filtering: bool,
+    reveal_file: bool,
+    active_project_index: Option<usize>,
     sidebar: bool,
     ops: BTreeSet<String>,
     args: String,
@@ -170,6 +176,63 @@ struct State {
     body_left: i32,
     scale: f32,
 }
+impl State {
+    fn label_width(&self) -> i32 {
+        if self.settings["labelWindowVisibility"] == true && self.reg_x >= 880 {
+            (self.reg_x / 4).clamp(222, 274)
+        } else {
+            0
+        }
+    }
+
+    // Keep full folder indices for clicks, even while the list is filtered or scrolled.
+    fn filter_files(&mut self, query: String) {
+        let needle = query.trim().to_lowercase();
+        self.project_rows = self
+            .project
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| needle.is_empty() || file_name(p).to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
+            .collect();
+        self.project_filter = query;
+        self.project_top = 0;
+        self.reveal_file = needle.is_empty();
+    }
+
+    fn position_files(&mut self, count: usize, active: Option<&Path>) {
+        if self.reveal_file {
+            self.reveal_file = false;
+            self.active_project_index = active.and_then(|path| {
+                self.project.iter().position(|p| p == path).or_else(|| {
+                    let name = file_name(path).to_lowercase();
+                    self.project
+                        .iter()
+                        .position(|p| file_name(p).to_lowercase() == name && same_file(p, path))
+                })
+            });
+            if let Some(row) = self
+                .project_rows
+                .iter()
+                .position(|&i| Some(i) == self.active_project_index)
+            {
+                if row < self.project_top || row >= self.project_top + count {
+                    self.project_top = row.saturating_sub(count / 2);
+                }
+            }
+        }
+        self.project_top = self
+            .project_top
+            .min(self.project_rows.len().saturating_sub(count));
+    }
+}
+
+// A Windows file picker can return different capitalization from read_dir.
+// Resolve aliases when paths change and keep the selected row cached between paints.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 pub struct Workspace {
     host: HWND,
     home: PathBuf,
@@ -178,6 +241,7 @@ pub struct Workspace {
     tx: shell::Output,
     logs: [Editor; 2],
     input: Editor,
+    file_search: Editor,
     s: State,
 }
 impl Workspace {
@@ -219,6 +283,7 @@ impl Workspace {
             s,
             logs: [Editor::new(host, 10), Editor::new(host, 11)],
             input: Editor::new(host, 1000),
+            file_search: Editor::new(host, 1001),
         };
         app.s.init_settings(&cfg);
         app.restore(&cfg);
@@ -283,6 +348,10 @@ impl Workspace {
         for ed in self.logs.into_iter().chain([self.input]) {
             ed.style((11 + s.zoom) as _, false, font, color);
         }
+        self.file_search.style(10, false, "Segoe UI", color);
+        self.file_search.send(SCI_SETMARGINLEFT, 0, 0);
+        self.file_search.send(SCI_SETMARGINRIGHT, 0, 0);
+        self.file_search.send(SCI_SETWRAPMODE, 0, 0);
         self.analyze(false);
     }
     fn ed(&self) -> Editor {
@@ -349,6 +418,8 @@ impl Workspace {
             return;
         }
         self.s.page = Page::Edit;
+        self.s.reveal_file = true;
+        self.s.filtering = false;
         if self.s.tab != index {
             self.s.tab = index;
             self.invalidate();
@@ -363,7 +434,7 @@ impl Workspace {
             return;
         }
         self.s.next += 1;
-        let ed = Editor::new(self.host, 1000 + self.s.next);
+        let ed = Editor::new(self.host, 1001 + self.s.next);
         let bom = body.starts_with('\u{feff}');
         let src = body.strip_prefix('\u{feff}').unwrap_or(body);
         ed.load(src);
@@ -388,14 +459,15 @@ impl Workspace {
         let (name, src) = EXAMPLES[n];
         self.new_doc(None, name.into(), src);
     }
-    fn open(&mut self, path: PathBuf) {
-        let path = std::path::absolute(&path).unwrap_or(path);
-        if let Some(n) = self
-            .s
+    fn document_index(&self, path: &Path) -> Option<usize> {
+        self.s
             .docs
             .iter()
-            .position(|d| d.path.as_ref() == Some(&path))
-        {
+            .position(|d| d.path.as_ref().is_some_and(|p| same_file(p, path)))
+    }
+    fn open(&mut self, path: PathBuf) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if let Some(n) = self.document_index(&path) {
             self.switch(n);
             return;
         }
@@ -423,9 +495,24 @@ impl Workspace {
     }
     fn folder(&mut self, p: &Path) {
         self.s.folder = Some(p.to_owned());
-        self.s.project = fs::read_dir(p)
-            .into_iter()
-            .flatten()
+        self.s.project_filter.clear();
+        self.s.filtering = false;
+        self.refresh_project();
+        self.s.sidebar = true;
+        self.s.page = Page::Edit;
+    }
+    fn refresh_project(&mut self) {
+        let Some(folder) = &self.s.folder else { return };
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.error(&format!("Cannot read {}. {err}", folder.display()));
+                self.s.project.clear();
+                self.s.filter_files(String::new());
+                return;
+            }
+        };
+        self.s.project = entries
             .flatten()
             .map(|e| e.path())
             .filter(|p| {
@@ -440,10 +527,11 @@ impl Workspace {
                     )
             })
             .collect();
-        self.s.project.sort();
-        self.s.project_top = 0;
-        self.s.sidebar = true;
-        self.s.page = Page::Edit;
+        self.s
+            .project
+            .sort_by_cached_key(|p| file_name(p).to_lowercase());
+        self.s.filter_files(self.s.project_filter.clone());
+        self.s.reveal_file = true;
     }
     fn pick(&self, save: bool, name: &str, dump: bool) -> Option<PathBuf> {
         let mut buf = vec![0u16; 32768];
@@ -499,7 +587,7 @@ impl Workspace {
             .docs
             .iter()
             .enumerate()
-            .any(|(idx, d)| idx != i && d.path.as_ref() == Some(&path))
+            .any(|(idx, d)| idx != i && d.path.as_ref().is_some_and(|p| same_file(p, &path)))
         {
             alert(
                 self.host,
@@ -508,7 +596,7 @@ impl Workspace {
             );
             return false;
         }
-        if d.path.as_ref() == Some(&path)
+        if d.path.as_ref().is_some_and(|p| same_file(p, &path))
             && fs::read_to_string(&path)
                 .ok()
                 .as_deref()
@@ -545,12 +633,21 @@ impl Workspace {
             );
             return false;
         }
+        let renamed = d.path.as_ref() != Some(&path);
         let d = &mut self.s.docs[i];
         d.saved = text;
         d.name = file_name(&path);
         d.path = Some(path.clone());
         d.edit.get(SCI_SETSAVEPOINT);
         self.record(&path);
+        if let (Some(folder), Some(parent)) = (&self.s.folder, path.parent()) {
+            if !self.s.project.contains(&path) && same_file(folder, parent) {
+                self.refresh_project();
+            }
+        }
+        if i == self.s.tab && renamed {
+            self.s.reveal_file = true;
+        }
         self.prefs();
         true
     }
@@ -577,14 +674,17 @@ impl Workspace {
         unsafe {
             DestroyWindow(d.edit.0);
         }
-        self.s.tab = 0;
+        let next = self.s.tab.min(self.s.docs.len().saturating_sub(1));
+        self.s.tab = next;
         if self.s.docs.is_empty() {
             self.new_doc(None, "Untitled.asm".into(), "");
         }
         self.invalidate();
-        self.switch(self.s.docs.len() - 1);
+        self.switch(next);
+        self.analyze(false);
     }
     fn ask(&mut self, task: usize, label: &str, default: &str) {
+        self.s.filtering = false;
         self.s.task = task;
         self.s.prompt = label.into();
         self.input.load(default);
@@ -656,6 +756,17 @@ impl Workspace {
                     return false;
                 }
             }
+            EDITED if w == self.file_search.0 as usize => {
+                if !self.s.filtering {
+                    return false;
+                }
+                let text = self.file_search.value();
+                let line = text.lines().next().unwrap_or_default();
+                if line != text {
+                    self.file_search.load(line);
+                }
+                self.s.filter_files(line.into());
+            }
             EDITED if w == self.input.0 as usize => return self.s.task != 0,
             EDITED if w == ed.0 as usize => {
                 if ed.get(SCI_GETMODIFY) != 0 && !self.s.busy && !self.s.running {
@@ -724,6 +835,13 @@ impl Workspace {
                 DragFinish(drop);
                 return true;
             }
+            if self.s.filtering
+                && m.hwnd != self.file_search.0
+                && matches!(m.message, WM_LBUTTONDOWN | WM_RBUTTONDOWN)
+            {
+                self.s.filtering = false;
+                PostMessageW(self.host, REFRESH, 0, 0);
+            }
             if m.message == WM_MOUSEWHEEL {
                 let mut p = m.pt;
                 ScreenToClient(self.host, &mut p);
@@ -744,10 +862,7 @@ impl Workspace {
                 } else if s.page == Page::Edit && x < s.body_left {
                     s.project_top = s.project_top.saturating_add_signed(delta);
                 } else if s.page == Page::Execute && y < s.split {
-                    if s.settings["labelWindowVisibility"] == true
-                        && x >= s.reg_x - 201
-                        && s.reg_x >= 880
-                    {
+                    if x >= s.reg_x - s.label_width() {
                         s.label_top = s.label_top.saturating_add_signed(delta);
                     } else {
                         s.top = s.top.saturating_add_signed(delta);
@@ -766,6 +881,19 @@ impl Workspace {
             let ctrl = GetKeyState(VK_CONTROL as _) < 0;
             let shift = GetKeyState(VK_SHIFT as _) < 0;
             let key = m.wParam as u16;
+            if self.s.filtering {
+                match key {
+                    VK_ESCAPE => self.command(CLEAR_FILES),
+                    VK_RETURN => {
+                        if let Some(&index) = self.s.project_rows.first() {
+                            self.command(PROJECT_FILE + index);
+                        }
+                    }
+                    VK_TAB => self.s.filtering = false,
+                    _ => return false,
+                }
+                return true;
+            }
             if self.s.task != 0 {
                 if key == VK_RETURN || key == VK_ESCAPE {
                     self.command(if key == VK_RETURN { 91 } else { 92 });
@@ -821,7 +949,10 @@ impl Workspace {
                     VK_OEM_MINUS | VK_SUBTRACT => 47,
                     VK_0 => 48,
                     VK_OEM_PERIOD => 71,
-                    VK_TAB => 1000 + (self.s.tab + 1) % self.s.docs.len(),
+                    VK_TAB if shift => {
+                        SELECT_TAB + (self.s.tab + self.s.docs.len() - 1) % self.s.docs.len()
+                    }
+                    VK_TAB => SELECT_TAB + (self.s.tab + 1) % self.s.docs.len(),
                     _ => return false,
                 },
                 _ => return false,

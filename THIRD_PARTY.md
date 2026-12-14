@@ -25,7 +25,7 @@ Exception where specified, `ASSEMBLY_EXCEPTION` for the assembly exception,
 and the module directories for additional terms and notices.
 
 The [release downloads](https://github.com/kiriharalee/mars-macos/releases)
-for version 4.5.5 include the matching Eclipse Adoptium source archive for
+for version 4.5.6 include the matching Eclipse Adoptium source archive for
 [Temurin 21.0.13.1+2](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2).
 The runtime packaging commands are in `scripts/build_runtime.sh` and
 `windows/build.ps1`.

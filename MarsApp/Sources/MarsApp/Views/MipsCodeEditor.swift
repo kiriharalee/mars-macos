@@ -313,6 +313,7 @@ public struct MipsEditorPaneView: View {
     @ViewState private var findCurrentMatchIndex: Int = 0
     @ViewState private var hoveredCompletionId: String? = nil
     @ViewState private var compactTabActions = false
+    @ViewState private var tabsOverflow = false
     @ViewState private var hoveredTabId: UUID? = nil
     @ViewState private var measuredCompletionFooterKey: String = ""
     @ViewState private var measuredCompletionFooterHeight: CGFloat = 0
@@ -517,8 +518,8 @@ public struct MipsEditorPaneView: View {
     // MARK: - Document Tab Strip + Smart/Original Switcher + Auto-Save Toggle
 
     private var documentTabStrip: some View {
-        HStack(spacing: 4) {
-            ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
+            HStack(spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(workspace.documents) { doc in
@@ -527,34 +528,70 @@ public struct MipsEditorPaneView: View {
                         }
                     }
                 }
-                .onChange(of: workspace.activeDocumentId) { _, newId in
+                .onScrollGeometryChange(for: Bool.self) { geometry in
+                    geometry.contentSize.width > geometry.containerSize.width + 1
+                } action: { _, overflow in
+                    tabsOverflow = overflow
+                }
+                .onChange(of: workspace.activeDocumentId, initial: true) { _, newId in
                     if let newId {
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             proxy.scrollTo(newId, anchor: .center)
                         }
                     }
                 }
-            }
 
-            Menu {
-                Button("Blank MIPS File") { workspace.newDocument() }
-                Divider()
-                ForEach(MipsTemplate.all) { tpl in
-                    Button(tpl.name) { workspace.newDocument(from: tpl) }
+                if tabsOverflow {
+                    Menu {
+                        ForEach(workspace.documents) { doc in
+                            Button {
+                                if workspace.activeDocumentId == doc.id {
+                                    proxy.scrollTo(doc.id, anchor: .center)
+                                } else {
+                                    workspace.selectDocument(doc.id)
+                                }
+                            } label: {
+                                let title = doc.displayName + (doc.isDirty ? " •" : "")
+                                if doc.id == workspace.activeDocumentId {
+                                    Label(title, systemImage: "checkmark")
+                                } else {
+                                    Text(title)
+                                }
+                                if let url = doc.fileURL {
+                                    Text(url.deletingLastPathComponent().path)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("Open tabs", systemImage: "chevron.down").labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .frame(width: 24)
+                    .help("Show all open tabs")
                 }
-            } label: {
-                Label("New file", systemImage: "plus")
-                    .labelStyle(.iconOnly)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .frame(width: 26)
-            .help("New MIPS File or Template (⌘N / ⇧⌘N)")
 
-            Divider().frame(height: 14)
-            tabBarModeControls
-                .labelStyle(MarsActionLabelStyle(compact: compactTabActions))
+                Menu {
+                    Button("Blank MIPS File") { workspace.newDocument() }
+                    Divider()
+                    ForEach(MipsTemplate.all) { tpl in
+                        Button(tpl.name) { workspace.newDocument(from: tpl) }
+                    }
+                } label: {
+                    Label("New file", systemImage: "plus")
+                        .labelStyle(.iconOnly)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .frame(width: 26)
+                .help("New MIPS File or Template (⌘N / ⇧⌘N)")
+
+                Divider().frame(height: 14)
+                tabBarModeControls
+                    .labelStyle(MarsActionLabelStyle(compact: compactTabActions))
+            }
         }
         .onGeometryChange(for: Bool.self) { [s] in $0.size.width < 510 * s } action: { compactTabActions = $0 }
         .padding(.trailing, 10)
@@ -627,9 +664,11 @@ public struct MipsEditorPaneView: View {
                 hoveredTabId = nil
             }
         }
+        .help(doc.fileURL?.path ?? doc.displayName)
         .onTapGesture {
             workspace.selectDocument(doc.id)
         }
+        .accessibilityAction { workspace.selectDocument(doc.id) }
         .contextMenu {
             Button("Close Tab") {
                 workspace.closeDocument(doc)
@@ -650,6 +689,11 @@ public struct MipsEditorPaneView: View {
 
             Button("Save") {
                 workspace.saveDocument(doc)
+            }
+            .disabled(isRunning)
+
+            Button("Save As…") {
+                workspace.saveDocumentAs(doc)
             }
             .disabled(isRunning)
 

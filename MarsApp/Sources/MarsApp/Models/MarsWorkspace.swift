@@ -1373,14 +1373,15 @@ public final class MarsWorkspace {
     public func refreshWorkspaceFolder() {
         guard let folder = workspaceFolderURL else { workspaceFiles = []; return }
         let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else {
+        guard let items = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else {
             workspaceFiles = []
             return
         }
         workspaceFiles = items
             .filter { url in
                 let ext = url.pathExtension.lowercased()
-                return ext == "asm" || ext == "s" || ext == "mips" || ext == "txt"
+                guard ["asm", "s", "mips", "inc", "txt"].contains(ext) else { return false }
+                return (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == false
             }
             .sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
     }
@@ -1430,13 +1431,12 @@ public final class MarsWorkspace {
         }
     }
 
-    public func openFile(url: URL) {
+    public func openFile(url: URL, fromProject: Bool = false) {
         let canon = Self.canonicalURL(url)
         if let existing = documents.first(where: { $0.fileURL.map { Self.isSameFile($0, canon) } == true }) {
-            activeDocumentId = existing.id
-            saveSessionState()
-            runLiveAnalysisNow()
-            triggerAssembleOnOpenIfNeeded()
+            selectDocument(existing.id)
+            // Selecting a project row works like its tab. Reassembly could save dirty buffers.
+            if !fromProject { triggerAssembleOnOpenIfNeeded() }
             return
         }
         do {
@@ -3172,7 +3172,7 @@ public final class MarsWorkspace {
     }
 
     public func saveSessionState() {
-        guard !isRestoringSession else { return }
+        guard !isAutomatedQARun, !isRestoringSession else { return }
         let ud = UserDefaults.standard
         let savedPaths = documents.compactMap { $0.fileURL.map { Self.canonicalURL($0).path } }
         ud.set(savedPaths, forKey: Self.udSessionOpenFilesKey)
@@ -3243,6 +3243,7 @@ public final class MarsWorkspace {
     }
 
     private func recordRecentFile(_ url: URL) {
+        guard !isAutomatedQARun else { return }
         let canon = Self.canonicalURL(url)
         recentFileURLs.removeAll(where: { Self.isSameFile($0, canon) })
         recentFileURLs.insert(canon, at: 0)

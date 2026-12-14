@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage:
 #   ./scripts/release.sh <tag> [--skip-build] [--draft] [--dry-run]
 # Example:
-#   ./scripts/release.sh v4.5.5
+#   ./scripts/release.sh v4.5.6
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
@@ -14,7 +14,7 @@ DMG_PATH="$DIST_DIR/MARS-macOS.dmg"
 
 usage() {
     echo "Usage: $0 <version-tag> [--skip-build] [--draft] [--dry-run]" >&2
-    echo "Example: $0 v4.5.5" >&2
+    echo "Example: $0 v4.5.6" >&2
     exit 1
 }
 

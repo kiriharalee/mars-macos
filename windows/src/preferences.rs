@@ -155,18 +155,16 @@ impl Workspace {
         }
         for file in list(&cfg["files"]) {
             let path = Path::new(strv(file));
+            if self.document_index(path).is_some() {
+                continue;
+            }
             if let Ok(text) = fs::read_to_string(path) {
                 if !text.contains('\0') {
                     self.new_doc(Some(path.into()), file_name(path), &text);
                 }
             }
         }
-        if let Some(i) = self
-            .s
-            .docs
-            .iter()
-            .position(|d| d.path.as_deref() == Some(Path::new(strv(&cfg["active"]))))
-        {
+        if let Some(i) = self.document_index(Path::new(strv(&cfg["active"]))) {
             self.switch(i);
         }
     }

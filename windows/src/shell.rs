@@ -14,6 +14,7 @@ pub struct Cell {
     pub pixels: Vec<u32>,
     pub bounds: [i32; 4],
     pub label: String,
+    pub spans: Vec<(String, u32)>,
     pub fg: u32,
     pub bg: u32,
     pub action: usize,
@@ -26,7 +27,7 @@ pub struct Cell {
     pub icon: Option<Icon>,
     pub icon_color: u32,
     pub icon_size: i32,
-    pub tip: &'static str,
+    pub tip: String,
 }
 #[derive(Clone, Default, PartialEq)]
 pub struct Frame {
@@ -85,7 +86,11 @@ fn control(host: usize, c: Cell, z: f32) -> AnyElement {
                 .rounded(unit(6))
                 .px(unit(9))
                 .py(unit(5))
-                .child(text(c.tip).text_size(unit(12)).text_color(rgb(0xf2f4fa))),
+                .child(
+                    text(c.tip.clone())
+                        .text_size(unit(12))
+                        .text_color(rgb(0xf2f4fa)),
+                ),
         );
     }
     if c.action != 0 {
@@ -93,7 +98,7 @@ fn control(host: usize, c: Cell, z: f32) -> AnyElement {
         let name = if c.tip.is_empty() {
             c.label.clone()
         } else {
-            c.tip.into()
+            c.tip
         };
         el = el
             .cursor_pointer()
@@ -139,8 +144,13 @@ fn control(host: usize, c: Cell, z: f32) -> AnyElement {
         }
         el = el.child(canvas(paint).w(unit(size)).h(unit(size)).flex_none());
     }
-    if !c.label.is_empty() {
+    if !c.label.is_empty() || !c.spans.is_empty() {
         let mut t = text(c.label)
+            .children(
+                c.spans
+                    .into_iter()
+                    .map(|(part, color)| text(part).text_color(rgb(color))),
+            )
             .text_color(rgb(c.fg))
             .text_size(unit(c.size))
             .truncate()

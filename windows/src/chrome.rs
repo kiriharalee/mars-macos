@@ -12,14 +12,32 @@ impl Page {
 
 impl Panel {
     fn group(&mut self, x: i32, w: i32) {
-        self.surface([x, 37, w, 38], self.raised, 12, mix(self.raised, WHITE, 10));
+        self.surface(
+            [x, 38, w, 40],
+            mix(self.bar, WHITE, 6),
+            13,
+            mix(self.bar, WHITE, 16),
+        );
     }
 
     pub(super) fn toolbar(&mut self, s: &State, w: i32) {
         self.fill(0, 0, w, Y, s.color("surface"));
+        self.fill(0, 31, w, Y - 31, self.bar);
         self.rule(0, Y - 1, w);
-        self.label(16, 0, 56, 31, "MARS", self.accent, 1, 15, 54);
-        let mut x = 78;
+        let accent = self.accent;
+        let brand = self.tool(
+            [5, 1, 82, 29],
+            Icon::Mars,
+            "MARS",
+            "About MARS",
+            54,
+            WHITE,
+            0,
+        );
+        brand.icon_size = 22;
+        brand.icon_color = accent;
+        self.fill(93, 8, 1, 15, self.edge);
+        let mut x = 102;
         for (i, (name, width)) in [
             ("File", 42),
             ("Edit", 43),
@@ -32,7 +50,7 @@ impl Panel {
         .into_iter()
         .enumerate()
         {
-            self.btn(x, 2, width, 27, name, i + 1, MUTED, 0);
+            self.btn(x, 2, width, 27, name, i + 1, mix(MUTED, WHITE, 45), 0);
             x += width;
         }
         for (offset, width, icon, title, id, page) in [
@@ -53,26 +71,35 @@ impl Panel {
             .icon_size = 15;
         }
 
-        self.group(12, 162);
-        for (x, width, title, id, page) in [
-            (16, 70, "Edit", 40, Page::Edit),
-            (87, 83, "Execute", 41, Page::Execute),
+        self.group(12, 191);
+        for (x, width, icon, title, tip, id, page) in [
+            (16, 82, Icon::Edit, "Edit", "Edit  Ctrl+1", 40, Page::Edit),
+            (
+                99,
+                100,
+                Icon::Chip,
+                "Execute",
+                "Execute  Ctrl+2",
+                41,
+                Page::Execute,
+            ),
         ] {
             let active = s.page == page;
-            self.btn(
-                x,
-                41,
-                width,
-                30,
+            let c = self.tool(
+                [x, 42, width, 32],
+                icon,
                 title,
+                tip,
                 id,
                 if active { WHITE } else { MUTED },
                 if active {
-                    mix(self.raised, WHITE, 16)
+                    mix(self.raised, WHITE, 15)
                 } else {
                     0
                 },
             );
+            c.icon_size = 15;
+            c.radius = 9;
         }
 
         // Keep the transport together as labels collapse at smaller widths.
@@ -108,26 +135,27 @@ impl Panel {
                 s.assembled && idle,
             ),
         ];
-        let width = |id, full| if wide || id < STEP { full } else { 36 };
+        let width = |id, full| if wide || id < STEP { full } else { 33 };
         let total = controls.iter().map(|c| width(c.0, c.4)).sum::<i32>() + 12;
         let mut x = ((w - total) / 2).min(w - 258 - total);
         self.group(x, total);
         x += 4;
         for (id, icon, label, tip, full_width, allowed) in controls {
             if id == 34 {
-                self.fill(x + 1, 47, 1, 18, mix(self.raised, WHITE, 14));
+                self.fill(x + 1, 49, 1, 18, mix(self.raised, WHITE, 14));
                 x += 4;
             }
             let n = width(id, full_width);
             let (ink, bg) = match id {
                 _ if !allowed => (mix(self.raised, MUTED, 53), 0),
-                ASSEMBLE => (self.bg, self.accent),
+                ASSEMBLE if !s.assembled => (self.bg, self.accent),
+                RUN if s.assembled => (GREEN, mix(self.raised, GREEN, 13)),
                 RUN => (GREEN, 0),
                 35 => (RED, 0),
                 _ => (WHITE, 0),
             };
             let c = self.tool(
-                [x, 41, n, 30],
+                [x, 42, n, 32],
                 icon,
                 if n > 40 { label } else { "" },
                 tip,
@@ -135,8 +163,8 @@ impl Panel {
                 ink,
                 bg,
             );
-            c.icon_size = if id == ASSEMBLE { 18 } else { 16 };
-            c.radius = 8;
+            c.icon_size = if id == ASSEMBLE { 19 } else { 17 };
+            c.radius = 9;
             x += n;
         }
         let speed = if s.speed == 9 {
@@ -146,7 +174,7 @@ impl Panel {
         };
         self.group(w - 247, 119);
         self.tool(
-            [w - 245, 39, 115, 34],
+            [w - 245, 41, 115, 34],
             Icon::Speed,
             speed,
             "Run speed",
@@ -183,7 +211,7 @@ impl Panel {
         .enumerate()
         {
             self.tool(
-                [w - 116 + i as i32 * 34, 41, 32, 30],
+                [w - 116 + i as i32 * 34, 42, 32, 32],
                 icon,
                 "",
                 tip,
@@ -191,83 +219,225 @@ impl Panel {
                 if !available {
                     mix(self.raised, MUTED, 53)
                 } else if selected {
-                    WHITE
+                    self.accent
                 } else {
                     MUTED
                 },
-                if available && selected {
-                    mix(self.raised, WHITE, 10)
-                } else {
-                    0
-                },
+                if available && selected { self.tint } else { 0 },
             )
             .icon_size = 18;
         }
     }
 
-    pub(super) fn files(&mut self, s: &mut State, left: i32, right: i32, bottom: i32) {
-        let doc = &s.docs[s.tab];
-        if left > 0 {
-            self.fill(0, Y, left - 1, bottom - Y, self.bar);
-            self.fill(left - 1, Y, 1, bottom - Y, self.edge);
+    fn project(&mut self, s: &mut State, left: i32, bottom: i32) {
+        self.fill(0, Y, left - 1, bottom - Y, self.bar);
+        self.fill(left - 1, Y, 1, bottom - Y, self.edge);
+        let Some(folder) = &s.folder else {
             self.tool(
-                [3, Y, left - 7, 35],
+                [5, Y, left - 10, 36],
                 Icon::Folder,
-                "Explorer",
-                "Open folder  Ctrl+Shift+O",
-                12,
+                "Project folder",
+                "",
+                0,
                 WHITE,
                 0,
             )
             .center = false;
-            self.rule(0, Y + 35, left - 1);
-            let count = ((bottom - Y - 42) / 30).max(0) as usize;
-            s.project_top = s.project_top.min(s.project.len().saturating_sub(count));
-            for (i, path) in s.project.iter().enumerate().skip(s.project_top).take(count) {
-                let row = Y + 41 + 30 * (i - s.project_top) as i32;
-                let active = doc.path.as_ref() == Some(path);
-                let color = if active { self.accent } else { MUTED };
-                let c = self.tool(
-                    [6, row, left - 13, 28],
-                    Icon::File,
-                    file_name(path),
-                    "",
-                    i + 2000,
-                    if active { WHITE } else { MUTED },
-                    if active { self.tint } else { 0 },
-                );
-                c.center = false;
-                c.icon_color = color;
-            }
+            self.tool(
+                [10, Y + 44, left - 20, 32],
+                Icon::Folder,
+                "Open folder…",
+                "Open folder  Ctrl+Shift+O",
+                12,
+                self.accent,
+                self.tint,
+            );
+            return;
+        };
+        let mut title = file_name(folder);
+        if title.is_empty() {
+            title = folder.display().to_string();
+        }
+        self.cells.push(Cell {
+            bounds: [16, Y, left - 86, 36],
+            label: title,
+            tip: folder.display().to_string(),
+            fg: WHITE,
+            size: 14,
+            font: 1,
+            ..Default::default()
+        });
+        self.tool(
+            [left - 67, Y + 4, 28, 28],
+            Icon::Reset,
+            "",
+            "Refresh folder",
+            REFRESH_FILES,
+            MUTED,
+            0,
+        )
+        .icon_size = 15;
+        self.tool(
+            [left - 37, Y + 4, 28, 28],
+            Icon::Folder,
+            "",
+            "Open folder  Ctrl+Shift+O",
+            12,
+            MUTED,
+            0,
+        )
+        .icon_size = 16;
+        self.rule(0, Y + 35, left - 1);
+        if s.project.is_empty() {
+            self.caption(15, Y + 48, left - 24, "No MIPS source files");
+            self.btn(
+                10,
+                Y + 80,
+                left - 20,
+                31,
+                "Open another folder…",
+                12,
+                self.accent,
+                self.tint,
+            );
+            return;
+        }
+        let clear = s.filtering || !s.project_filter.is_empty();
+        self.surface(
+            [9, SEARCH_Y, left - 19, 30],
+            self.bg,
+            8,
+            if s.filtering { self.accent } else { self.edge },
+        );
+        let search = self.tool(
+            [10, SEARCH_Y + 1, left - if clear { 50 } else { 21 }, 28],
+            Icon::Search,
+            if s.filtering {
+                ""
+            } else if clear {
+                &s.project_filter
+            } else {
+                "Filter files…"
+            },
+            "Filter files",
+            if s.filtering { 0 } else { FILTER_FILES },
+            MUTED,
+            0,
+        );
+        search.center = false;
+        search.font = 0;
+        search.icon_size = 14;
+        if clear {
+            self.tool(
+                [left - 39, SEARCH_Y + 2, 27, 26],
+                Icon::Close,
+                "",
+                "Clear filter",
+                CLEAR_FILES,
+                MUTED,
+                0,
+            )
+            .icon_size = 13;
+        }
+        let first = SEARCH_Y + 37;
+        let count = ((bottom - first - 6) / 32).max(1) as usize;
+        let active = s.docs[s.tab].path.clone();
+        s.position_files(count, active.as_deref());
+        let total = s.project_rows.len();
+        if total == 0 {
+            self.caption(16, first, left - 24, "No matching files");
+        }
+        for (row, &index) in s
+            .project_rows
+            .iter()
+            .skip(s.project_top)
+            .take(count)
+            .enumerate()
+        {
+            let path = &s.project[index];
+            let selected = s.active_project_index == Some(index);
+            let top = first + 32 * row as i32;
+            let color = if selected { self.accent } else { DIM };
+            let c = self.tool(
+                [8, top, left - 17, 31],
+                Icon::File,
+                file_name(path),
+                "",
+                PROJECT_FILE + index,
+                if selected {
+                    WHITE
+                } else {
+                    mix(WHITE, MUTED, 30)
+                },
+                if selected { self.tint } else { 0 },
+            );
+            c.center = false;
+            c.font = u8::from(selected);
+            c.icon_color = color;
+            c.tip = path.display().to_string();
+        }
+        if total > count {
+            let track = count * 32;
+            let thumb = (track * count / total).max(16);
+            let offset = (track - thumb) * s.project_top / (total - count);
+            self.surface(
+                [left - 6, first + offset as i32, 3, thumb as i32],
+                mix(self.bar, MUTED, 34),
+                2,
+                0,
+            );
+        }
+    }
+
+    pub(super) fn files(&mut self, s: &mut State, left: i32, right: i32, bottom: i32) {
+        if left > 0 {
+            self.project(s, left, bottom);
         }
         let width = right - left;
         self.fill(left, Y, width, 36, self.bar);
         self.rule(left, Y + 35, width);
-        let compact = width < 464;
+        let compact = width < 548;
         let tools = if compact { 80 } else { 194 };
-        let max_tabs = ((width - tools - 66) / 162).max(1) as usize;
+        // Reserve the overflow button only when tabs actually overflow.
+        let available = width - tools - 35;
+        let overflow = s.docs.len() as i32 * 138 > available;
+        let room = available - if overflow { 31 } else { 0 };
+        let max_tabs = (room / 138).max(1) as usize;
         let start = (s.tab + 1).saturating_sub(max_tabs);
-        let tab_width = ((width - tools - 66) / max_tabs.min(s.docs.len()) as i32).min(168);
+        // Give the active tab room for its close icon and heavier type.
+        let title_width = ((room - 44) / max_tabs.min(s.docs.len()) as i32).min(138);
         let mut x = left;
         for (i, d) in s.docs.iter().enumerate().skip(start).take(max_tabs) {
             let active = i == s.tab;
+            let tab_width = title_width + if active { 44 } else { 0 };
             let dirty = d.dirty();
             let icon = if dirty { Icon::Dot } else { Icon::File };
             let ink = if active || dirty { self.accent } else { MUTED };
             if active {
-                self.fill(x, Y, tab_width, 35, self.raised);
+                self.fill(x, Y, tab_width, 35, mix(self.bar, WHITE, 6));
                 self.fill(x, Y + 34, tab_width, 2, self.accent);
+            } else {
+                self.fill(x + tab_width - 1, Y + 9, 1, 18, self.edge);
             }
             let c = self.tool(
                 [x, Y, tab_width - if active { 29 } else { 1 }, 34],
                 icon,
                 &d.name,
                 "",
-                1000 + i,
+                SELECT_TAB + i,
                 if active { WHITE } else { MUTED },
                 0,
             );
             c.center = false;
+            c.font = u8::from(active);
+            c.tip = d
+                .path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| d.name.clone());
+            if dirty {
+                c.tip.push_str("   •   Unsaved changes");
+            }
             c.icon_size = if dirty { 12 } else { 15 };
             c.icon_color = ink;
             if active {
@@ -338,7 +508,11 @@ impl Panel {
     pub(super) fn status_bar(&mut self, s: &State, w: i32, y: i32) {
         self.fill(0, y, w, 28, self.bar);
         self.rule(0, y, w);
-        let color = if s.running || s.done {
+        let color = if matches!(s.status.as_str(), "Assembly failed" | "Check messages") {
+            RED
+        } else if s.status == "Breakpoint" {
+            self.accent
+        } else if s.running || s.done {
             GREEN
         } else if s.busy {
             GOLD
@@ -362,8 +536,9 @@ impl Panel {
         status.icon_color = color;
         let doc = &s.docs[s.tab];
         if s.assembled {
+            self.fill(196, y + 7, 1, 14, self.edge);
             self.mono(
-                200,
+                212,
                 y,
                 144,
                 28,
@@ -371,6 +546,20 @@ impl Panel {
                 self.accent,
                 69,
             );
+            if w >= 1120 && !s.running {
+                if let Some(count) = s.regs["telemetry"]["totalInstructions"].as_u64() {
+                    self.tool(
+                        [359, y + 1, 173, 26],
+                        Icon::Chart,
+                        format!("{count} instruction{}", if count == 1 { "" } else { "s" }),
+                        "Execution statistics",
+                        51,
+                        MUTED,
+                        0,
+                    )
+                    .size = 12;
+                }
+            }
         } else if !doc.warnings.is_empty() {
             let count = doc.warnings.len();
             self.tool(
@@ -385,17 +574,19 @@ impl Panel {
             .size = 12;
         }
         if w >= 960 {
-            self.label(
-                w - 572,
-                y,
-                152,
-                28,
+            let ink = self.accent;
+            let palette = self.tool(
+                [w - 580, y + 1, 164, 26],
+                Icon::Palette,
                 strv(&s.palettes[s.theme]["name"]),
+                "Appearance",
+                45,
                 MUTED,
                 0,
-                12,
-                45,
             );
+            palette.icon_color = ink;
+            palette.size = 12;
+            palette.font = 0;
             self.fill(w - 414, y + 8, 1, 12, self.edge);
         }
         let pos = doc.edit.get(SCI_GETCURRENTPOS);

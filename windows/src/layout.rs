@@ -11,7 +11,8 @@ const BLUE: u32 = 0x92bdff;
 const CYAN: u32 = 0x73d7de;
 const RED: u32 = 0xff687d;
 const GOLD: u32 = 0xf8c777;
-const Y: i32 = 82;
+const Y: i32 = 86;
+const SEARCH_Y: i32 = Y + 43;
 struct Panel {
     cells: Vec<Cell>,
     bg: u32,
@@ -58,7 +59,7 @@ impl Panel {
         self.cells.push(Cell {
             bounds,
             label: label.into(),
-            tip,
+            tip: tip.into(),
             action,
             fg,
             bg,
@@ -144,7 +145,17 @@ impl Panel {
             c.radius = 0;
             c.icon_color = ink;
         } else {
-            self.btn(x, y, w, 35, label, action, fg, bg);
+            self.cells.push(Cell {
+                bounds: [x, y, w, 35],
+                label: label.into(),
+                action,
+                fg,
+                bg,
+                center: true,
+                font: u8::from(sel),
+                size: 13,
+                ..Default::default()
+            });
         }
         if sel {
             self.fill(x, y + 33, w, 2, self.accent);
@@ -205,10 +216,13 @@ impl Workspace {
             0
         };
         let left = if s.page == Page::Edit && s.sidebar {
-            186
+            (w / 5).clamp(182, 238)
         } else {
             0
         };
+        if left == 0 {
+            s.filtering = false;
+        }
         let task = s.task != 0;
         let console = (s.console && s.page.has_console()) || task;
         // The window can limit UI zoom independently of the editor's point size.
@@ -231,7 +245,7 @@ impl Workspace {
         p.toolbar(s, w);
         p.flush(&mut f, 0);
         if s.page == Page::Edit {
-            p.files(s, left, right, bottom);
+            p.files(s, left, right, floor);
         }
         p.flush(&mut f, 1);
         match s.page {
@@ -250,11 +264,14 @@ impl Workspace {
         }
         p.flush(&mut f, 3);
 
+        // The console lives under the editor, between the full-height side panes.
+        let center_width = right - left;
+        let prompt_width = if center_width < 520 { 126 } else { 184 };
         if console {
-            p.fill(0, bottom, right, 36, bar);
-            p.rule(0, bottom, right);
-            p.tab(0, bottom + 1, 151, "MARS Messages", 55, !s.io);
-            p.tab(151, bottom + 1, 104, "Run I/O", 56, s.io);
+            p.fill(left, bottom, center_width, 36, bar);
+            p.rule(left, bottom, center_width);
+            p.tab(left, bottom + 1, 151, "MARS Messages", 55, !s.io);
+            p.tab(left + 151, bottom + 1, 104, "Run I/O", 56, s.io);
             for (x, icon, tip, id) in [
                 (right - 111, Icon::Copy, "Copy output", 58),
                 (right - 76, Icon::Clear, "Clear output", 57),
@@ -265,13 +282,13 @@ impl Workspace {
             }
             if task {
                 let row = floor - prompt_height;
-                p.fill(0, row, right, prompt_height, p.tint);
+                p.fill(left, row, center_width, prompt_height, p.tint);
                 if matches!(s.task, 65..=67) {
                     if let Some(n) = source::number(&self.input.value()) {
                         p.label(
-                            266,
+                            left + 266,
                             bottom + 1,
-                            right - 382,
+                            center_width - 382,
                             35,
                             format!("{n}    0x{n:08X}    {n:032b}"),
                             CYAN,
@@ -281,7 +298,17 @@ impl Workspace {
                         );
                     }
                 }
-                p.label(12, row, 171, prompt_height, &s.prompt, accent, 1, 13, 0);
+                p.label(
+                    left + 12,
+                    row,
+                    prompt_width - 18,
+                    prompt_height,
+                    &s.prompt,
+                    accent,
+                    1,
+                    13,
+                    0,
+                );
                 let button_y = row + (prompt_height - 28) / 2;
                 p.btn(right - 134, button_y, 62, 28, "Enter", 91, bg, accent);
                 p.btn(right - 70, button_y, 67, 28, "Cancel", 92, WHITE, 0);
@@ -293,6 +320,7 @@ impl Workspace {
         let _ = self.tx.force_send(f);
         let io = s.io as usize;
         let edit = s.page == Page::Edit;
+        let filtering = s.filtering;
         let tab = s.tab;
         let editor = s.docs[tab].edit;
         for (n, d) in self.s.docs.iter().enumerate() {
@@ -306,9 +334,9 @@ impl Workspace {
             self.resize(
                 *c,
                 [
-                    0,
+                    left,
                     bottom + 44,
-                    right - 1,
+                    center_width - 1,
                     floor - bottom - prompt_height - 45,
                 ],
                 console && n == io,
@@ -317,15 +345,25 @@ impl Workspace {
         self.resize(
             self.input,
             [
-                184,
+                left + prompt_width,
                 floor - prompt_height + 5,
-                right - 325,
+                center_width - prompt_width - 141,
                 prompt_height - 10,
             ],
             task,
         );
+        let search_h = (self.file_search.get(SCI_TEXTHEIGHT) as f32 / self.s.scale).ceil() as i32;
+        self.resize(
+            self.file_search,
+            [38, SEARCH_Y + (30 - search_h) / 2, left - 78, search_h],
+            filtering,
+        );
         unsafe {
-            if task && GetFocus() != self.input.0 {
+            if filtering {
+                if GetFocus() != self.file_search.0 {
+                    SetFocus(self.file_search.0);
+                }
+            } else if task && GetFocus() != self.input.0 {
                 SetFocus(self.input.0);
             } else if edit && !task && GetFocus() != editor.0 && GetFocus() != self.logs[io].0 {
                 SetFocus(editor.0);
@@ -355,21 +393,23 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
     } else {
         "Filter"
     };
+    let edge = p.edge;
     let search = p.tool(
-        [x + 9, Y + 43, width - 136, 27],
+        [x + 9, Y + 43, width - 136, 30],
         Icon::Search,
         filter,
         "Filter registers",
         61,
         MUTED,
-        p.raised,
+        p.bg,
     );
+    search.border = edge;
     search.center = false;
     search.font = 0;
     search.icon_size = 14;
     p.btn(
         w - 125,
-        Y + 43,
+        Y + 44,
         67,
         27,
         ["All", "Changed", "Nonzero"][s.reg_mode],
@@ -380,7 +420,7 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
     let hex = s.settings["displayValuesInHex"] == true;
     p.btn(
         w - 57,
-        Y + 43,
+        Y + 44,
         48,
         27,
         if s.bank == 1 {
@@ -396,7 +436,7 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
     );
     let bank = BANKS[s.bank];
     let changed = list(&s.regs[["changedGpr", "changedCp1", "changedCp0"][s.bank]]);
-    let mut y = Y + 78;
+    let mut y = Y + 81;
     if s.bank == 1 {
         for i in 0..8 {
             let on = s.regs["cp1Flags"][i] == true;
@@ -491,16 +531,24 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
     // Fit the full bank at common desktop heights. Reserve the pager only
     // when it is needed, without shrinking small displays to illegible rows.
     let room = end - y;
-    let fit = room / rows.len().max(1) as i32;
-    let (rh, visible) = if fit >= 19 {
-        (fit.min(24), rows.len())
+    let full_bank = room >= 19 * rows.len() as i32;
+    let visible = if full_bank {
+        rows.len()
     } else {
-        (21, ((room - 28) / 21).max(1) as usize)
+        ((room - 28) / 22).max(1) as usize
     };
+    // Distribute spare pixels across the bank instead of leaving a gap under lo.
+    let table_height = if full_bank {
+        room.min(26 * visible as i32)
+    } else {
+        22 * visible as i32
+    };
+    let first = y;
     let highlight = s.color("regChange");
     s.reg_top = s.reg_top.min(rows.len().saturating_sub(visible));
     for (i, r) in rows.iter().enumerate().skip(s.reg_top).take(visible) {
         let n = num(&r["number"]) as usize;
+        let rh = first + table_height * (i - s.reg_top + 1) as i32 / visible as i32 - y;
         let hot = s.assembled
             && changed.contains(&r["number"])
             && s.settings["registersHighlighting"] != false;
@@ -519,8 +567,11 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
         if hot {
             p.fill(x + 1, y, width - 1, rh, mix(p.bar, highlight, 14));
             p.fill(x + 1, y, 3, rh, highlight);
-        } else if i % 2 == 1 {
-            p.fill(x + 1, y, width - 1, rh, mix(p.bar, p.bg, 18));
+        } else if s.bank == 0 && n == 32 {
+            p.fill(x + 1, y, width - 1, rh, mix(p.bar, p.accent, 7));
+        }
+        if s.bank == 0 && i > s.reg_top && matches!(n, 2 | 4 | 8 | 16 | 24 | 26 | 28 | 32) {
+            p.rule(x + 12, y, width - 24);
         }
         let cmd = if s.bank == 0 && n == 0 { 0 } else { 6000 + n };
         p.label(
@@ -529,7 +580,13 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
             number_x - x - 15,
             rh,
             strv(&r["name"]),
-            if hot { highlight } else { WHITE },
+            if hot {
+                highlight
+            } else if s.bank == 0 && n == 32 {
+                p.accent
+            } else {
+                WHITE
+            },
             4,
             14,
             cmd,
@@ -595,11 +652,161 @@ fn registers(p: &mut Panel, s: &mut State, x: i32, w: i32, end: i32) {
     }
 }
 
+// Keep punctuation, registers and immediates in one line of DirectWrite text.
+// Independent columns for each token lose alignment at fractional DPI.
+fn operands(text: &str, register: u32, number: u32) -> Vec<(String, u32)> {
+    let mut spans = vec![];
+    for part in text.split_inclusive([',', '(', ')']) {
+        let token = part.trim_end_matches([',', '(', ')']);
+        if !token.is_empty() {
+            spans.push((
+                token.to_owned(),
+                if token.trim_start().starts_with('$') {
+                    register
+                } else {
+                    number
+                },
+            ));
+        }
+        if token.len() < part.len() {
+            spans.push((part[token.len()..].to_owned(), MUTED));
+        }
+    }
+    spans
+}
+
+fn symbols(p: &mut Panel, s: &mut State, x: i32, width: i32, end: i32, rh: i32, hex: bool) {
+    p.fill(x, Y, width, end - Y, mix(p.bg, p.bar, 26));
+    p.fill(x, Y, width, 71, p.bar);
+    p.fill(x, Y, 1, end - Y, p.edge);
+    p.tool(
+        [x + 2, Y, 83, 35],
+        Icon::Tag,
+        "Labels",
+        "Hide labels",
+        72,
+        WHITE,
+        0,
+    )
+    .center = false;
+    let part = (width - 93) / 3;
+    p.surface([x + 83, Y + 5, part * 3 + 2, 26], p.raised, 7, 0);
+    for (i, title) in ["All", "Data", "Text"].into_iter().enumerate() {
+        let active = s.label_group == i;
+        p.btn(
+            x + 84 + i as i32 * part,
+            Y + 6,
+            part,
+            24,
+            title,
+            123 + i,
+            if active { p.bg } else { MUTED },
+            if active { p.accent } else { 0 },
+        );
+    }
+    let edge = p.edge;
+    let search = p.tool(
+        [x + 9, Y + 37, width - 18, 27],
+        Icon::Search,
+        if s.label_filter.is_empty() {
+            "Filter labels…"
+        } else {
+            &s.label_filter
+        },
+        "Filter labels",
+        94,
+        MUTED,
+        p.bg,
+    );
+    search.center = false;
+    search.icon_size = 14;
+    search.font = 0;
+    search.border = edge;
+    let address = x + width - 101;
+    p.fill(x + 1, Y + 71, width - 1, 25, mix(p.bg, p.bar, 82));
+    p.rule(x, Y + 71, width);
+    p.rule(x, Y + 95, width);
+    p.label(
+        x + 13,
+        Y + 71,
+        width - 116,
+        25,
+        if s.label_sort { "Symbol ↑" } else { "Symbol" },
+        MUTED,
+        1,
+        12,
+        95,
+    );
+    p.label(
+        address,
+        Y + 71,
+        96,
+        25,
+        if s.label_sort {
+            "Address"
+        } else {
+            "Address ↑"
+        },
+        MUTED,
+        1,
+        12,
+        95,
+    );
+    let rows = s
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| {
+            (s.label_group == 0 || (s.label_group == 1) == (v["isData"] == true))
+                && strv(&v["name"]).to_lowercase().contains(&s.label_filter)
+        })
+        .collect::<Vec<_>>();
+    let visible = ((end - Y - 96) / rh).max(1) as usize;
+    if rows.is_empty() {
+        p.caption(x + 14, Y + 99, width - 24, "No matching labels");
+    }
+    s.label_top = s.label_top.min(rows.len().saturating_sub(visible));
+    for (n, (i, r)) in rows.into_iter().skip(s.label_top).take(visible).enumerate() {
+        let row = Y + 96 + n as i32 * rh;
+        let (icon, ink) = if r["isData"] == true {
+            (Icon::Table, s.color("label"))
+        } else {
+            (Icon::Code, s.color("opcode"))
+        };
+        let name = strv(&r["name"]);
+        let c = p.tool(
+            [x + 2, row, width - 104, rh],
+            icon,
+            name,
+            "",
+            JUMP_LABEL + i,
+            WHITE,
+            0,
+        );
+        c.center = false;
+        c.icon_size = 15;
+        c.icon_color = ink;
+        c.font = 2;
+        c.size = 14;
+        c.tip = name.into();
+        p.mono(
+            address,
+            row,
+            98,
+            rh,
+            word(num(&r["address"]), hex),
+            MUTED,
+            JUMP_LABEL + i,
+        );
+    }
+}
+
 fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSet<i32>) {
     let split = Y + (end - Y) * 55 / 100;
     s.split = split;
-    let labels = s.settings["labelWindowVisibility"] == true && right >= 880;
-    let width = if labels { right - 201 } else { right };
+    let label_width = s.label_width();
+    let labels = label_width > 0;
+    let width = right - label_width;
     p.fill(0, Y, right, 35, p.bar);
     p.tool([3, Y, 140, 35], Icon::Chip, "Text segment", "", 0, WHITE, 0)
         .center = false;
@@ -621,9 +828,13 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         Y + 4,
         102,
         27,
-        "Arguments",
+        if s.args.is_empty() {
+            "Arguments"
+        } else {
+            &s.args
+        },
         50,
-        MUTED,
+        if s.args.is_empty() { MUTED } else { WHITE },
         p.raised,
     );
     p.tool(
@@ -640,10 +851,20 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         [width - 160, Y + 4, 82, 27],
         Icon::Tag,
         "Labels",
-        "",
-        72,
-        if labels { p.accent } else { MUTED },
-        0,
+        if right < 880 {
+            "Widen the window or hide Registers to show labels"
+        } else {
+            "Show or hide labels"
+        },
+        if right < 880 { 0 } else { 72 },
+        if labels {
+            p.accent
+        } else if right < 880 {
+            DIM
+        } else {
+            MUTED
+        },
+        if labels { p.tint } else { 0 },
     )
     .icon_size = 14;
     p.tool(
@@ -680,12 +901,13 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         p.caption(x, Y + 35, 91, t);
     }
     let mut y = Y + 60;
-    let rh = if end - Y < 535 { 22 } else { 24 };
+    let rh = if end - Y < 535 { 22 } else { 26 };
     s.rows = ((split - y) / rh).max(1) as usize;
     s.top = s.top.min(s.instructions.len().saturating_sub(s.rows));
     let ah = s.settings["displayAddressesInHex"] != false;
     let opcode = s.color("opcode");
     let register = s.color("register");
+    let number = s.color("number");
     for (i, r) in s.instructions.iter().enumerate().skip(s.top).take(s.rows) {
         let addr = num(&r["address"]);
         let hot = addr == num(&s.regs["pc"]);
@@ -696,34 +918,50 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
             p.fill(0, y, width, rh, mix(p.bg, p.bar, 46));
         }
         let bp = breaks.contains(&addr);
-        if !bp && hot && s.regs["inDelaySlot"] == true {
-            p.btn(4, y, 34, rh, "D", 10000 + i, p.accent, 0);
-        } else {
-            let (icon, ink, size) = if bp {
-                (Icon::Dot, if s.muted { DIM } else { RED }, 17)
-            } else if hot {
-                (Icon::Play, p.accent, 13)
+        let mark = if bp {
+            if s.muted {
+                DIM
             } else {
-                (Icon::Breakpoint, mix(p.bg, DIM, 45), 11)
-            };
-            p.tool(
-                [4, y, 34, rh],
-                icon,
-                "",
-                "Toggle breakpoint",
-                10000 + i,
-                ink,
-                0,
-            )
-            .icon_size = size;
+                RED
+            }
+        } else {
+            mix(p.bg, DIM, 52)
+        };
+        p.tool(
+            [4, y, 23, rh],
+            if bp { Icon::Dot } else { Icon::Breakpoint },
+            "",
+            "Toggle breakpoint",
+            10000 + i,
+            mark,
+            0,
+        )
+        .icon_size = if bp { 17 } else { 11 };
+        if hot {
+            if s.regs["inDelaySlot"] == true {
+                p.btn(27, y, 18, rh, "D", 0, p.accent, 0);
+            } else {
+                p.tool(
+                    [27, y, 18, rh],
+                    Icon::Play,
+                    "",
+                    "Next instruction",
+                    0,
+                    p.accent,
+                    0,
+                )
+                .icon_size = 13;
+            }
         }
-        p.mono(
+        p.label(
             49,
             y,
             104,
             rh,
             word(addr, ah),
             if hot { WHITE } else { MUTED },
+            if hot { 4 } else { 2 },
+            14,
             10000 + i,
         );
         p.mono(
@@ -738,113 +976,60 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         let basic = strv(&r["basic"]).trim();
         let (op, rest) = basic.split_once(char::is_whitespace).unwrap_or((basic, ""));
         p.label(264, y, 62, rh, op, opcode, 4, 14, 0);
-        p.mono(327, y, source_x - 332, rh, rest.trim(), register, 0);
-        p.mono(
-            source_x,
-            y,
-            width - source_x - 9,
-            rh,
-            format!(
-                "{:>3}  {}",
-                num(&r["sourceLine"]),
-                strv(&r["source"]).trim()
-            ),
-            MUTED,
-            600000 + i,
-        );
+        if !rest.is_empty() {
+            p.cells.push(Cell {
+                bounds: [327, y, source_x - 333, rh],
+                spans: operands(rest.trim(), register, number),
+                fg: MUTED,
+                font: 2,
+                size: 14,
+                ..Default::default()
+            });
+        }
+        let line = num(&r["sourceLine"]);
+        let mut source = strv(&r["source"]).trim();
+        // Continuations of an expanded pseudo-instruction can have an empty source field.
+        if (hot || i == s.top) && line > 0 && source.is_empty() {
+            source = s.instructions[..i]
+                .iter()
+                .rev()
+                .take_while(|prev| {
+                    prev["sourceLine"] == r["sourceLine"] && prev["sourceFile"] == r["sourceFile"]
+                })
+                .map(|prev| strv(&prev["source"]).trim())
+                .find(|text| !text.is_empty())
+                .unwrap_or("");
+        }
+        let action = if line > 0 { 600000 + i } else { 0 };
+        if line > 0 {
+            p.label(
+                source_x,
+                y,
+                36,
+                rh,
+                format!("{line:>3}"),
+                if hot { WHITE } else { DIM },
+                2,
+                13,
+                action,
+            );
+        }
+        if !source.is_empty() {
+            p.cells.push(Cell {
+                bounds: [source_x + 36, y, width - source_x - 42, rh],
+                label: source.into(),
+                tip: source.into(),
+                fg: if hot { WHITE } else { MUTED },
+                font: if hot { 4 } else { 2 },
+                size: 14,
+                action,
+                ..Default::default()
+            });
+        }
         y += rh;
     }
     if labels {
-        p.fill(width, Y, 1, split - Y, p.edge);
-        p.tool(
-            [width + 3, Y, 87, 35],
-            Icon::Tag,
-            "Labels",
-            "Hide labels",
-            72,
-            WHITE,
-            0,
-        )
-        .center = false;
-        let search = p.tool(
-            [width + 92, Y + 4, 99, 27],
-            Icon::Search,
-            if s.label_filter.is_empty() {
-                "Filter"
-            } else {
-                &s.label_filter
-            },
-            "Filter labels",
-            94,
-            MUTED,
-            p.raised,
-        );
-        search.center = false;
-        search.icon_size = 14;
-        search.font = 0;
-        p.label(
-            width + 13,
-            Y + 35,
-            80,
-            25,
-            if s.label_sort { "Symbol ↑" } else { "Symbol" },
-            MUTED,
-            1,
-            12,
-            95,
-        );
-        p.label(
-            width + 100,
-            Y + 35,
-            92,
-            25,
-            if s.label_sort {
-                "Address"
-            } else {
-                "Address ↑"
-            },
-            MUTED,
-            1,
-            12,
-            95,
-        );
-        let subset = s
-            .labels
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| strv(&v["name"]).to_lowercase().contains(&s.label_filter))
-            .collect::<Vec<_>>();
-        s.label_top = s.label_top.min(subset.len().saturating_sub(s.rows));
-        for (n, (i, r)) in subset
-            .into_iter()
-            .skip(s.label_top)
-            .take(s.rows)
-            .enumerate()
-        {
-            let row = Y + 60 + n as i32 * rh;
-            p.mono(
-                width + 13,
-                row,
-                85,
-                rh,
-                strv(&r["name"]),
-                if r["isData"] == true {
-                    s.color("label")
-                } else {
-                    opcode
-                },
-                3000 + i,
-            );
-            p.mono(
-                width + 100,
-                row,
-                101,
-                rh,
-                word(num(&r["address"]), ah),
-                MUTED,
-                3000 + i,
-            );
-        }
+        symbols(p, s, width, label_width, split, rh, ah);
     }
     p.fill(0, split, right, 36, p.bar);
     p.rule(0, split, right);
@@ -868,7 +1053,20 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
         0,
     )
     .icon_size = 14;
-    p.btn(174, split + 4, 79, 28, "Base   ▾", 9, WHITE, p.raised);
+    let region = BASES
+        .iter()
+        .find(|(_, key)| s.regs["currentMemoryConfig"][key].as_i64() == Some(s.base as i64))
+        .map_or("Base", |(name, _)| *name);
+    p.btn(
+        174,
+        split + 4,
+        79,
+        28,
+        format!("{region}  ▾"),
+        9,
+        WHITE,
+        p.raised,
+    );
     p.tool(
         [255, split + 4, 30, 28],
         Icon::Right,
@@ -882,13 +1080,13 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
     p.tool(
         [299, split + 4, 142, 28],
         Icon::Target,
-        "Go to address…",
-        "",
+        word(s.base, ah),
+        "Go to address",
         65,
         MUTED,
-        0,
+        p.bg,
     )
-    .icon_size = 14;
+    .font = 2;
     for (i, mode) in ["Hex", "Decimal", "ASCII"].into_iter().enumerate() {
         let active = i == s.mem_mode;
         p.btn(
@@ -916,13 +1114,22 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
             &format!("+{:02X}", c * 4),
         );
     }
-    let count = ((end - split - 62) / 22).max(1) as usize;
+    let cell_h = if end - Y < 535 { 22 } else { 25 };
+    let count = ((end - split - 62) / cell_h).max(1) as usize;
     for (row, words) in s.mem.chunks(s.cols).take(count).enumerate() {
-        let y = split + 61 + row as i32 * 22;
+        let y = split + 61 + row as i32 * cell_h;
         if row % 2 == 0 {
-            p.fill(0, y, right, 22, mix(p.bg, p.bar, 55));
+            p.fill(0, y, right, cell_h, mix(p.bg, p.bar, 55));
         }
-        p.mono(15, y, 99, 22, word(num(&words[0]["address"]), ah), MUTED, 0);
+        p.mono(
+            15,
+            y,
+            99,
+            cell_h,
+            word(num(&words[0]["address"]), ah),
+            MUTED,
+            0,
+        );
         for (c, r) in words.iter().enumerate() {
             let n = num(&r["value"]);
             let addr = &r["address"];
@@ -945,7 +1152,7 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
                 && s.settings["dataSegmentHighlighting"] != false;
             if changed {
                 p.surface(
-                    [x - 4, y + 1, cw - 4, 20],
+                    [x - 4, y + 1, cw - 4, cell_h - 2],
                     mix(p.bg, s.color("dataChange"), 17),
                     4,
                     0,
@@ -955,7 +1162,7 @@ fn debugger(p: &mut Panel, s: &mut State, right: i32, end: i32, breaks: &BTreeSe
                 x,
                 y,
                 cw - 1,
-                22,
+                cell_h,
                 v,
                 if changed {
                     s.color("dataChange")
@@ -1233,7 +1440,7 @@ fn appearance(p: &mut Panel, s: &State, w: i32, end: i32) {
         p.cells.push(Cell {
             bounds: [27, y, side, h],
             action: 140 + i,
-            tip: "Apply theme",
+            tip: "Apply theme".into(),
             radius: 9,
             ..Default::default()
         });
@@ -1894,5 +2101,108 @@ fn studio(p: &mut Panel, s: &State, w: i32, end: i32) {
             if *id == 282 { RED } else { WHITE },
             p.raised,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_filter_keeps_real_indices_and_reveals_the_active_file_once() {
+        let mut s = State {
+            project: (0..1200)
+                .map(|i| PathBuf::from(format!("Lab{i}.asm")))
+                .collect(),
+            ..Default::default()
+        };
+        s.filter_files(" LAB115 ".into());
+        assert_eq!(s.project_rows[0], 115);
+        assert_eq!(s.project_rows[1], 1150);
+        s.filter_files("missing".into());
+        assert!(s.project_rows.is_empty());
+        s.filter_files(String::new());
+        let file = Some(Path::new("Lab1199.asm"));
+        s.position_files(10, file);
+        assert_eq!(s.project_top, 1190);
+        s.project_top = 0;
+        s.position_files(10, file);
+        assert_eq!(s.project_top, 0, "manual scrolling should stick");
+    }
+
+    #[test]
+    fn labels_keep_their_jump_targets_when_filtered_and_resized() {
+        let mut s = State {
+            settings: json!({"labelWindowVisibility":true}),
+            labels: vec![
+                json!({"name":"main","isData":false}),
+                json!({"name":"terms","isData":true}),
+            ],
+            ..Default::default()
+        };
+        s.init_settings(&json!({}));
+        for right in [686, 879, 880, 1039, 1132, 1424] {
+            s.reg_x = right;
+            for group in 0..3 {
+                s.label_group = group;
+                let mut p = Panel::new(&s);
+                debugger(&mut p, &mut s, right, 382, &BTreeSet::new());
+                let has = |id| p.cells.iter().any(|c| c.action == id);
+                assert_eq!(has(JUMP_LABEL), right >= 880 && group != 1);
+                assert_eq!(has(JUMP_LABEL + 1), right >= 880 && group != 2);
+                for cell in p.cells {
+                    let [x, y, w, h] = cell.bounds;
+                    assert!(x >= 0 && x + w <= right && y >= Y && y + h <= 382);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filtered_labels_and_instruction_indicators_cannot_edit_the_machine() {
+        let mut s = State {
+            reg_x: 1150,
+            settings: json!({"labelWindowVisibility":true}),
+            regs: json!({"pc": 4}),
+            instructions: vec![
+                json!({"address":0, "sourceLine":10, "source":"la $a0, title"}),
+                json!({"address":4, "sourceLine":10, "source":""}),
+            ],
+            labels: vec![Value::Null; 2000],
+            label_filter: "terms".into(),
+            ..Default::default()
+        };
+        s.init_settings(&json!({}));
+        s.labels.push(json!({"name":"terms","isData":true}));
+        let mut p = Panel::new(&s);
+        debugger(&mut p, &mut s, 1150, 560, &BTreeSet::from([4]));
+        assert!(p
+            .cells
+            .iter()
+            .any(|c| c.label == "terms" && c.action == JUMP_LABEL + 2000));
+        assert!(p
+            .cells
+            .iter()
+            .any(|c| c.icon == Some(Icon::Play) && c.action == 0));
+        assert!(p
+            .cells
+            .iter()
+            .any(|c| c.icon == Some(Icon::Dot) && c.action == 10001));
+        assert!(p
+            .cells
+            .iter()
+            .any(|c| c.label == "la $a0, title" && c.action == 600001));
+    }
+
+    #[test]
+    fn address_operands_keep_their_original_text_and_colors() {
+        let spans = operands("$8,0x00000004($16)", GOLD, BLUE);
+        assert_eq!(
+            spans.iter().map(|(t, _)| t.as_str()).collect::<String>(),
+            "$8,0x00000004($16)"
+        );
+        assert_eq!(spans[0].1, GOLD);
+        assert_eq!(spans[2].1, BLUE);
+        assert_eq!(spans[4].1, GOLD);
     }
 }

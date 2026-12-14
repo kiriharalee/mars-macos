@@ -16,6 +16,14 @@ Get-FileHash .\MARS-Windows-x64.zip -Algorithm SHA256
 
 To update, close MARS, extract the newer release into a new folder and start it. Save your own source files outside the app directory so you can delete old versions safely.
 
+## What changed in v4.5.6
+
+**Explorer** shows the project folder beside the editor and console. Open a folder with **Ctrl+Shift+O**, or use the left pane button in Edit to browse the current file’s folder. Type in **Filter files** to narrow the list. Enter opens the first match, and Escape clears the filter while typing. Click the refresh arrow to pick up changes from disk.
+
+Open files live in the top tabs. Click a project file again to return to its existing tab. Closing a tab leaves the file in the folder. Hover over a tab to check the path, or use the down arrow when the tabs overflow.
+
+In Execute, the arrow marks the next instruction even at a breakpoint. Click the circle or address to toggle the breakpoint. **Labels** can show all symbols, data labels or text labels. The register list groups related registers and highlights the program counter.
+
 ## What changed in v4.5.5
 
 **Help → About MARS** now includes a side-project disclaimer. The ZIP includes expanded [third-party notices](../THIRD_PARTY.md) and an index of Rust dependencies under `licenses`.
@@ -36,6 +44,7 @@ For keyboard input, choose **Double.asm** and press **F5**. Enter `21` in Run I/
 | --- | --- |
 | New file or template | Ctrl+N or Ctrl+Shift+N |
 | Open a file or folder | Ctrl+O or Ctrl+Shift+O |
+| Next or previous tab | Ctrl+Tab or Ctrl+Shift+Tab |
 | Save, Save As, close tab | Ctrl+S, Ctrl+Shift+S, Ctrl+W |
 | Print or dump memory | Ctrl+P or Ctrl+D |
 | Find, next, previous, replace all | Ctrl+F, Ctrl+G, Ctrl+Shift+G, Ctrl+H |
@@ -54,7 +63,7 @@ For keyboard input, choose **Double.asm** and press **F5**. Enter `21` in Run I/
 ## Workspace
 
 - Open UTF-8 files from the File menu, the project sidebar, File Explorer or the command line. Each editor tab keeps its own selection, scroll position and undo history. Auto-save is optional and applies to named files. Assembly saves changes to named files. Untitled programs assemble from scratch files.
-- Click an editable register or memory word to change its value. Use the wheel over a table to scroll it. Click **Base** to switch memory regions, or **Go to address** to enter a word address. Use **Hex**, **Decimal** or **ASCII** to change how the data segment displays each word. Click **Labels** to show symbols when the text pane has enough room. Hiding the inspector makes more space.
+- Click an editable register or memory word to change its value. Use the wheel over a table to scroll it. Click the region menu (for example **.data**) to switch memory regions, or click the address beside it to enter a word address. Use **Hex**, **Decimal** or **ASCII** to change how the data segment displays each word. Click **Labels** to show symbols when the text pane has enough room. Hiding the inspector makes more space.
 - Use **Tools** for the live statistics, cache configuration, bitmap, memory map, digital lab, MMIO and IEEE 754 inspector. For the gradient example, choose **File → Bitmap gradient**, open **Tools → Hardware lab — Bitmap**, then press **F5**. Classic Java tools run in their own windows against the same engine.
 - **Appearance → Theme Studio** edits palette colors. Create a copy, rename it or transfer a theme with MARS theme JSON. **Settings → Editor settings** contains the installed fixed-pitch font picker, indentation and completion options. **Settings → Cursor and typing effects** offers three presets and individual controls.
 - On normal exit, the Windows interface stores saved tab paths, active file, project folder, recent files, panel visibility, speed and appearance in `%LOCALAPPDATA%\MARS-Windows\settings.json`. The MARS engine maintains its own options in Java user preferences. Save untitled tabs before exiting. The session restores files from disk, without resuming an executing program.

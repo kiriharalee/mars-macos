@@ -24,6 +24,8 @@ jobs:
             windows/target/release
             .build-tools/scintilla
           key: windows-msvc-v1-${{ hashFiles('windows/Cargo.lock') }}
+          # A version bump changes Cargo.lock even when every dependency is unchanged.
+          restore-keys: windows-msvc-v1-
       - name: Ensure Rust standard library notices are installed
         run: rustup component add rust-docs
       - name: Compile, test and package

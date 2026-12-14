@@ -18,7 +18,8 @@ MARS for macOS pairs a modified **MARS 4.5** MIPS engine with a native **macOS L
     - Missing syscall setup before `syscall`
   - **Original MARS**: Classic MARS opcode and directive popup suggestions with zero diagnostic squiggles.
 - **Native MIPS Editor**:
-  - Multi-tab editing with hover-reveal close controls, error badges, active tab indicators, and a collapsible project sidebar. Open a project folder (`⇧⌘O`) to reveal it, or click the sidebar button next to Edit.
+  - Open a project folder with `⇧⌘O`. The sidebar lists the folder’s source files once and highlights the active file. Click a file to open it or return to its tab. Closing a tab leaves the file in the folder.
+  - Use the tabs above the editor to switch between open files, including untitled files. The down arrow lists all tabs when they no longer fit. Right-click a tab to save, use **Save As**, copy its path, reveal it in Finder or close other tabs.
   - Debounced **Auto-Save** toggle (editor status bar, `File → Auto-Save`, or Settings)
   - Live MIPS syntax highlighting, same-symbol occurrence highlighting (`$reg`, labels, opcodes — ignoring comments & strings), pixel-aligned line numbers, hover-revealed breakpoint ghosts, live active-PC gutter arrow, and diagnostic gutter
   - Interactive status bar: click diagnostic counts to open the live Problems popover, click `PC` to jump in Execute view, click run speed in Execute, click tab size or memory map to open Settings when space permits, or click `Ln/Col` (with live selection count) for Go to Line (`⌘L`)

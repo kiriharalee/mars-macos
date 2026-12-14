@@ -10,7 +10,6 @@ public struct SidebarView: View {
     @ViewState private var showAllSymbols: Bool = false
     @ViewState private var folderFileFilter: String = ""
     @ViewState private var showNewFolderFilePopover: Bool = false
-    @ViewState private var hoveredDocId: UUID? = nil
     @ViewState private var hoveredFolderURL: URL? = nil
     @ViewState private var hoveredSymbolId: String? = nil
     @ViewState private var hoveredTool: NativeToolKind? = nil
@@ -37,7 +36,6 @@ public struct SidebarView: View {
 
     public var body: some View {
         List {
-            openFilesSection
             projectFolderSection
             if workspace.executionState.assembled && !workspace.labels.isEmpty &&
                 (workspace.mode == .edit || !workspace.settings.labelWindowVisibility) {
@@ -49,6 +47,10 @@ public struct SidebarView: View {
             toolsSection
         }
         .listStyle(.sidebar)
+        .onChange(of: workspace.workspaceFolderURL) {
+            folderFileFilter = ""
+            hoveredFolderURL = nil
+        }
         .scrollEdgeEffectStyle(.soft, for: .top)
         .scrollEdgeEffectStyle(.soft, for: .bottom)
         .dropDestination(for: URL.self) { urls, _ in
@@ -63,148 +65,6 @@ public struct SidebarView: View {
         )
     }
 
-    // MARK: - Open Files Section
-
-    @ViewBuilder
-    private var openFilesSection: some View {
-        Section {
-            ForEach(workspace.documents) { doc in
-                openFileRow(for: doc)
-            }
-        } header: {
-            HStack(spacing: 5) {
-                Text("Open Files")
-                if !workspace.documents.isEmpty {
-                    Text("\(workspace.documents.count)")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 0.5)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                }
-                Spacer()
-                Button {
-                    workspace.newDocument()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption)
-                }
-                .buttonStyle(.plain)
-                .help("New MIPS File (⌘N)")
-                .accessibilityLabel("New MIPS File")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func openFileRow(for doc: MarsDocument) -> some View {
-        let isActive = (doc.id == workspace.activeDocumentId)
-        let isHovered = (hoveredDocId == doc.id)
-        let isRunning = workspace.executionState.running
-
-        HStack(spacing: 8) {
-            Image(systemName: "doc.text.fill")
-                .foregroundStyle(isActive ? theme.accentColor : Color.secondary)
-                .font(workspace.uiFont(12.5))
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(doc.displayName)
-                    .font(workspace.uiFont(12.5, weight: isActive ? .semibold : .regular))
-                    .lineLimit(1)
-                if let folder = doc.fileURL?.deletingLastPathComponent().lastPathComponent {
-                    Text(folder)
-                        .font(workspace.uiFont(10))
-                        .foregroundStyle(theme.mutedTextColor)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            if isHovered && !isRunning {
-                Button {
-                    workspace.closeDocument(doc)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 16, height: 16)
-                        .background(Color.primary.opacity(0.08), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Close \(doc.displayName)")
-                .accessibilityLabel("Close \(doc.displayName)")
-            } else if doc.isDirty {
-                Circle()
-                    .fill(theme.accentColor)
-                    .frame(width: 6, height: 6)
-                    .help("Unsaved changes")
-                    .accessibilityLabel("Unsaved changes")
-            }
-        }
-        .padding(.vertical, 2 * s)
-        .contentShape(Rectangle())
-        .onHover { hovering in
-            if hovering {
-                hoveredDocId = doc.id
-            } else if hoveredDocId == doc.id {
-                hoveredDocId = nil
-            }
-        }
-        .listRowBackground(
-            Group {
-                if isActive {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(theme.accentColor.opacity(0.14))
-                } else if isHovered {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                }
-            }
-        )
-        .onTapGesture {
-            workspace.selectDocument(doc.id)
-            workspace.mode = .edit
-        }
-        .contextMenu {
-            openFileContextMenu(for: doc, isRunning: isRunning)
-        }
-    }
-
-    @ViewBuilder
-    private func openFileContextMenu(for doc: MarsDocument, isRunning: Bool) -> some View {
-        Button("Save") { workspace.saveDocument(doc) }
-            .disabled(isRunning)
-        Button("Save As…") { workspace.saveDocumentAs(doc) }
-            .disabled(isRunning)
-
-        if let url = doc.fileURL {
-            Divider()
-            Button("Reveal in Finder") {
-                workspace.revealInFinder(url)
-            }
-            Button("Copy Path") {
-                copySidebarPasteboard(url.path)
-            }
-        }
-
-        Divider()
-        Button("Close") {
-            workspace.closeDocument(doc)
-        }
-        .disabled(isRunning)
-
-        Button("Close Others") {
-            workspace.closeOtherDocuments(keeping: doc.id)
-        }
-        .disabled(workspace.documents.count <= 1 || isRunning)
-
-        Button("Close All") {
-            workspace.closeAllDocuments()
-        }
-        .disabled(isRunning)
-    }
-
     // MARK: - Project Folder Section
 
     @ViewBuilder
@@ -212,7 +72,7 @@ public struct SidebarView: View {
         Section {
             if let folder = workspace.workspaceFolderURL {
                 if workspace.workspaceFiles.isEmpty {
-                    Text("No .asm or .s files in \(folder.lastPathComponent)")
+                    Text("No source files in \(folder.lastPathComponent)")
                         .font(workspace.uiFont(11.5))
                         .foregroundStyle(.secondary)
                 } else {
@@ -273,7 +133,7 @@ public struct SidebarView: View {
         let isActiveFile = activeURL.map { MarsWorkspace.isSameFile($0, url) } ?? false
         let isHovered = (hoveredFolderURL == url)
         Button {
-            workspace.openFile(url: url)
+            workspace.openFile(url: url, fromProject: true)
             workspace.mode = .edit
         } label: {
             HStack(spacing: 6) {
@@ -284,16 +144,8 @@ public struct SidebarView: View {
                     .font(workspace.uiFont(12.5, weight: isActiveFile ? .semibold : .regular))
                     .foregroundStyle(isActiveFile ? Color.primary : Color.primary.opacity(0.9))
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .truncationMode(.middle)
                 Spacer(minLength: 4)
-                if isActiveFile {
-                    Text("Active")
-                        .font(workspace.uiFont(9, weight: .semibold))
-                        .foregroundStyle(theme.accentColor)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(theme.accentColor.opacity(0.16), in: Capsule())
-                }
             }
             .contentShape(Rectangle())
         }
@@ -301,14 +153,16 @@ public struct SidebarView: View {
         .onHover { hovering in
             hoveredFolderURL = hovering ? url : (hoveredFolderURL == url ? nil : hoveredFolderURL)
         }
+        .help(url.path)
+        .accessibilityAddTraits(isActiveFile ? .isSelected : [])
         .listRowBackground(
-            isHovered && !isActiveFile
-                ? RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.055))
-                : nil
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isActiveFile ? theme.accentColor.opacity(0.15) : Color.primary.opacity(isHovered ? 0.055 : 0))
+                .padding(.horizontal, 7)
         )
         .contextMenu {
             Button("Open") {
-                workspace.openFile(url: url)
+                workspace.openFile(url: url, fromProject: true)
                 workspace.mode = .edit
             }
             Divider()
@@ -322,17 +176,21 @@ public struct SidebarView: View {
     }
 
     private var projectFolderHeader: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             Text(workspace.workspaceFolderURL?.lastPathComponent ?? "Project Folder")
                 .lineLimit(1)
-                .truncationMode(.tail)
-            Spacer()
+                .truncationMode(.middle)
+                .font(workspace.uiFont(12.5, weight: .semibold))
+                .help(workspace.workspaceFolderURL?.path ?? "Project Folder")
+            Spacer(minLength: 2)
             if workspace.workspaceFolderURL != nil {
                 Button {
                     showNewFolderFilePopover = true
                 } label: {
                     Image(systemName: "doc.badge.plus")
                         .font(.caption)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("New File in Project Folder…")
@@ -347,22 +205,29 @@ public struct SidebarView: View {
                     workspace.refreshWorkspaceFolder()
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .font(.caption2)
+                        .font(.caption)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Refresh Project Folder")
                 .accessibilityLabel("Refresh project folder")
+
+                Button {
+                    workspace.openFolderPanel()
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.caption)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Choose Project Folder…")
+                .accessibilityLabel("Choose project folder")
             }
-            Button {
-                workspace.openFolderPanel()
-            } label: {
-                Image(systemName: "folder")
-                    .font(.caption)
-            }
-            .buttonStyle(.plain)
-            .help("Choose Project Folder…")
-            .accessibilityLabel("Choose project folder")
         }
+        .padding(.trailing, 8)
+        .foregroundStyle(theme.mutedTextColor)
     }
 
     // MARK: - Symbols Section

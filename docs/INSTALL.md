@@ -100,15 +100,15 @@ dist/MARS-macOS.dmg
 
 ### Publish a New GitHub Release
 
-Use a new version tag and authenticate with the [GitHub CLI](https://cli.github.com/). For example, to stage version 4.5.5, place these files in `dist/v4.5.5/` before running the release script.
+Use a new version tag and authenticate with the [GitHub CLI](https://cli.github.com/). For example, to stage version 4.5.6, place these files in `dist/v4.5.6/` before running the release script.
 
 - `MARS-Windows-x64.zip` from the successful Windows workflow for the release code.
 - The matching `OpenJDK21U-jdk-sources_*.tar.gz` from [Temurin 21](https://github.com/adoptium/temurin21-binaries/releases). Verify its SHA-256 against the upstream release and confirm the same Java build on both platforms.
 - Optional `notes.md` with the changes, installation instructions, side-project disclaimer and link to the third-party notices.
 
 ```bash
-./scripts/release.sh v4.5.5 --dry-run
-./scripts/release.sh v4.5.5 --skip-build --draft
+./scripts/release.sh v4.5.6 --dry-run
+./scripts/release.sh v4.5.6 --skip-build --draft
 ```
 
 The dry run builds and verifies the Mac app and writes checksums in the version folder. It can run before the Windows ZIP is ready. Publishing requires both packages and the runtime source. Review the draft and checksums before marking the release as latest.

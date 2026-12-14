@@ -94,6 +94,9 @@ try {
     [Windows.Forms.SendKeys]::SendWait('{F7}')
     WaitTitle Stepped
     Snapshot Step
+    CommandId 124
+    Snapshot DataLabels
+    CommandId 123
     CommandId 33
     WaitTitle Backstepped
     CommandId 10008
@@ -170,8 +173,26 @@ try {
     if (!$app.WaitForExit(5000)) { throw 'Could not exit' }
     $exe = (Resolve-Path 'dist/Smoke test/MARS/MARS.exe').Path
     $file = (Resolve-Path 'dist/Smoke test/MARS/examples/Fibonacci.asm').Path
-    $app = Start-Process $exe -ArgumentList ('"'+$file+'"') -PassThru
+    $folder = Split-Path $file
+    $app = Start-Process $exe -ArgumentList ('"'+$folder+'" "'+$file+'"') -PassThru
     WaitTitle 'Fibonacci.asm.*Ready'
+    $hwnd = $app.MainWindowHandle
+    [Desktop]::SetForegroundWindow($hwnd)
+    [Desktop]::MoveWindow($hwnd,0,0,$width,$height,$true)
+    CommandId 99
+    [Windows.Forms.SendKeys]::SendWait('hell')
+    Start-Sleep -Milliseconds 400
+    Snapshot Filtered
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    WaitTitle 'Hello.asm.*Ready'
+    CommandId 118
+    CommandId 98
+    CommandId 99
+    [Windows.Forms.SendKeys]::SendWait('fib')
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    WaitTitle 'Fibonacci.asm.*Ready'
+    CommandId 118
     $app.CloseMainWindow()
     if (!$app.WaitForExit(5000)) { throw 'Could not save session' }
     $app = Start-Process $exe -PassThru
@@ -180,7 +201,17 @@ try {
     if ($cfg.speed -ne 6 -or $cfg.inspector -or $cfg.theme -ne 3 -or $cfg.active -ne $file) { throw 'Session restoration failed' }
     $hwnd = $app.MainWindowHandle
     [Desktop]::MoveWindow($hwnd,0,0,$width,$height,$true)
+    if (!$cfg.sidebar -or $cfg.folder -ne $folder -or $cfg.files.Count -ne 2) { throw 'Expected one tab per folder file opened' }
     Snapshot Restored
+    $width = [Math]::Min(1440, [Desktop]::GetSystemMetrics(0))
+    $height = [Math]::Min(944, [Desktop]::GetSystemMetrics(1)-48)
+    [Desktop]::MoveWindow($hwnd,0,0,$width,$height,$true)
+    CommandId 42
+    CommandId 140
+    Snapshot Explorer
+    CommandId 17
+    WaitTitle 'Hello.asm.*Ready'
+    Snapshot AfterClose
 } finally {
     if (!$app.HasExited) {
         $app.CloseMainWindow()
