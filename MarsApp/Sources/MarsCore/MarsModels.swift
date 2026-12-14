@@ -758,32 +758,32 @@ public enum MarsBeginnerTip: String, CaseIterable, Identifiable, Codable, Sendab
 
     public var title: String {
         switch self {
-        case .editorBasics: return "Quick MIPS Tip — Editing & Assembling"
-        case .readyToRun: return "Assembled — Run or Step Through Code"
-        case .afterProgramRun: return "Program Finished — Return to Editor"
-        case .cliffTermination: return "Program Dropped Off the Bottom"
-        case .assembleError: return "Assembler Error — Jump to Line"
-        case .runtimeException: return "Runtime Exception — Check CP0"
-        case .breakpointPaused: return "Paused at Breakpoint"
+        case .editorBasics: return "Editing"
+        case .readyToRun: return "Ready to run"
+        case .afterProgramRun: return "Program finished"
+        case .cliffTermination: return "Missing exit"
+        case .assembleError: return "Assembly failed"
+        case .runtimeException: return "Runtime exception"
+        case .breakpointPaused: return "Paused at breakpoint"
         }
     }
 
     public var message: String {
         switch self {
         case .editorBasics:
-            return "Put variables under .data and instructions under .text. Press Tab to accept opcode suggestions, click line numbers for breakpoints, and press ⌘B (F3) to assemble."
+            return "Press Tab to complete an instruction. Use F3 or ⌘B to assemble."
         case .readyToRun:
-            return "Press ⌘R (F5) to run, ⌘' (F7) to step one instruction, or ⇧⌘' (F8) to backstep while watching registers update on the right."
+            return "Run with F5 or step through instructions with F7. F8 steps back."
         case .afterProgramRun:
-            return "Click Edit in the top-left toolbar (or press ⌘1) to return to your code. View output in Run I/O below, or press ⇧⌘R (F12) to reset and run again."
+            return "Check Run I/O for output. Press ⌘1 to edit or F12 to reset."
         case .cliffTermination:
-            return "End main cleanly with  li $v0, 10  followed by  syscall  so execution exits properly. Click Edit (⌘1) in the top-left toolbar to return to your code."
+            return "End main with li $v0, 10 followed by syscall to exit cleanly."
         case .assembleError:
-            return "Click any error in MARS Messages below to jump straight to that line. Check that labels end with ':', registers start with '$', and strings use .asciiz."
+            return "Click an error in MARS Messages to jump to its source line."
         case .runtimeException:
-            return "Check CP0 ($cause & $epc) in the right panel and MARS Messages below. Common causes: unaligned lw/sw (address not divisible by 4) or invalid memory address. Press ⌘1 to return to the Editor."
+            return "Check $cause and $epc in Coproc 0, then review MARS Messages."
         case .breakpointPaused:
-            return "Inspect live registers on the right and memory below. Press ⌘' (F7) to step, ⇧⌘' (F8) to backstep, ⌘R (F5) to continue, or ⌘1 to return to the Editor."
+            return "Inspect registers and memory. F7 steps forward, F8 steps back and F5 resumes."
         }
     }
 
@@ -1620,6 +1620,21 @@ public struct MipsTemplate: Identifiable, Sendable {
         self.subtitle = subtitle
         self.filename = filename
         self.code = code
+    }
+
+    public static let tourInstructionCount = 5
+
+    public static func tourExample(number: Int) -> MipsTemplate {
+        MipsTemplate(name: "Print a number", subtitle: "Print an integer and exit", filename: "print.asm", code: """
+        .text
+        .globl main
+        main:
+            addi $a0, $zero, \(number)
+            addi $v0, $zero, 1
+            syscall
+            addi $v0, $zero, 10
+            syscall
+        """)
     }
 
     public static let all: [MipsTemplate] = [

@@ -180,7 +180,6 @@ private struct BeginnerTipBannerView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var theme: MarsTheme { workspace.activeTheme }
-    private var s: CGFloat { workspace.uiScale }
 
     private var accent: Color {
         switch tip {
@@ -196,87 +195,25 @@ private struct BeginnerTipBannerView: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 10) {
-                iconBadge
-
-                textColumn
-                    .frame(minWidth: 260 * s, idealWidth: 360 * s, maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 6) {
-                    quickActionButtons
-                    turnOffTipsButton
-                    dismissButton
-                }
-                .fixedSize()
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 10) {
-                    iconBadge
-
-                    textColumn
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    dismissButton
-                }
-
-                HStack(spacing: 6) {
-                    quickActionButtons
-                    turnOffTipsButton
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, 36)
-            }
+        HStack(spacing: 10) {
+            Image(systemName: tip.symbol)
+                .foregroundStyle(accent)
+                .help("\(tip.title) • \(workspace.activeBeginnerTipShowIndex) of \(workspace.beginnerTipsMaxShows)")
+                .accessibilityLabel(tip.title)
+            Text(tip.message)
+                .font(workspace.uiFont(12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            quickActionButtons
+            turnOffTipsButton
+            dismissButton
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .marsGlassBar(
-            theme: theme,
-            style: workspace.settings.glassStyle,
-            accentTint: accent,
-            accentTintOpacity: 0.09,
-            topSpecular: false
-        )
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(accent.opacity(0.88))
-                .frame(width: 2.5)
-        }
-        .overlay(alignment: .bottom) {
-            Divider()
-        }
-    }
-
-    private var iconBadge: some View {
-        MarsGlassIconBadge(systemName: tip.symbol, tint: accent, size: 26, iconSize: 12.5, cornerRadius: 7)
-    }
-
-    private var textColumn: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Text(tip.title)
-                    .font(workspace.uiFont(11.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Text("Tip \(workspace.activeBeginnerTipShowIndex)/\(workspace.beginnerTipsMaxShows)")
-                    .font(workspace.uiFont(9.5, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(accent.opacity(0.14), in: Capsule())
-                    .fixedSize()
-            }
-
-            Text(tip.message)
-                .font(workspace.uiFont(11))
-                .foregroundStyle(.secondary)
-                .lineLimit(4)
-                .truncationMode(.tail)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        .padding(.vertical, 6)
+        .marsGlassBar(theme: theme, style: workspace.settings.glassStyle,
+                      accentTint: accent, accentTintOpacity: 0.045, topSpecular: false)
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var turnOffTipsButton: some View {
@@ -288,7 +225,6 @@ private struct BeginnerTipBannerView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .help("Hide all beginner MIPS tips (re-enable anytime under Help → Show Beginner MIPS Tips)")
     }
 
@@ -396,11 +332,6 @@ private struct WorkspaceCenterPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let tip = workspace.activeBeginnerTip, !workspace.showOnboardingTour {
-                BeginnerTipBannerView(workspace: workspace, tip: tip)
-                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
-
             ZStack {
                 MipsEditorPaneView(workspace: workspace)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -412,6 +343,11 @@ private struct WorkspaceCenterPane: View {
                     ExecuteWorkspaceView(workspace: workspace)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+            }
+
+            if let tip = workspace.activeBeginnerTip, !workspace.showOnboardingTour {
+                BeginnerTipBannerView(workspace: workspace, tip: tip)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: workspace.activeBeginnerTip)
@@ -457,6 +393,7 @@ private struct WorkspaceStatusBarView: View {
     @Bindable var workspace: MarsWorkspace
     @Environment(\.openSettings) private var openSettings
     @ViewState private var showProblemsPopover: Bool = false
+    @ViewState private var compact = false
 
     private var theme: MarsTheme { workspace.activeTheme }
     private var isSpeedThrottled: Bool { workspace.runSpeedIndex <= MarsRunSpeed.interactionLimit }
@@ -475,7 +412,7 @@ private struct WorkspaceStatusBarView: View {
             }
             .layoutPriority(3)
 
-            if workspace.settings.suggestionMode == .smart {
+            if workspace.mode == .edit && workspace.settings.suggestionMode == .smart {
                 let counts = workspace.liveDiagnosticCounts
                 Divider().frame(height: 11).opacity(0.65)
                 StatusBarChipButton {
@@ -505,7 +442,7 @@ private struct WorkspaceStatusBarView: View {
                 }
             }
 
-            if workspace.executionState.assembled {
+            if workspace.executionState.assembled && (workspace.mode == .execute || (!compact && workspace.activeDocumentId == workspace.assembledDocumentId)) {
                 Divider().frame(height: 11).opacity(0.65)
                 StatusBarChipButton {
                     workspace.mode = .execute
@@ -519,16 +456,17 @@ private struct WorkspaceStatusBarView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(2)
                 .help("Jump to Program Counter in Execute view")
-
-                Text("Inst \(workspace.executionState.telemetry.totalInstructions)")
-                    .font(workspace.monoFont(11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .layoutPriority(1)
             }
 
-            if isSpeedThrottled || workspace.mode == .execute {
+            if workspace.mode == .execute {
+                if workspace.executionState.assembled {
+                    Text("Inst \(workspace.executionState.telemetry.totalInstructions)")
+                        .font(workspace.monoFont(11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                }
                 Divider().frame(height: 11).opacity(0.65)
                 StatusBarChipButton {
                     workspace.showSpeedPopover.toggle()
@@ -557,15 +495,21 @@ private struct WorkspaceStatusBarView: View {
                     .foregroundStyle(.green)
                     .lineLimit(1)
                     .layoutPriority(2)
-            } else if workspace.settings.autoSaveEnabled {
-                Text("Auto-Save")
-                    .font(workspace.uiFont(10.5))
-                    .foregroundStyle(theme.mutedTextColor)
-                    .lineLimit(1)
-                    .layoutPriority(0)
+            } else if workspace.mode == .edit {
+                StatusBarChipButton {
+                    workspace.settings.autoSaveEnabled.toggle()
+                    workspace.syncBackendSettings()
+                } label: {
+                    Label("Auto-Save", systemImage: workspace.settings.autoSaveEnabled ? "checkmark.circle" : "circle")
+                        .font(workspace.uiFont(11))
+                        .foregroundStyle(theme.mutedTextColor)
+                }
+                .lineLimit(1)
+                .accessibilityValue(workspace.settings.autoSaveEnabled ? "On" : "Off")
+                .help("Turn Auto-Save \(workspace.settings.autoSaveEnabled ? "off" : "on")")
             }
 
-            if workspace.mode == .edit && workspace.activeDocument != nil {
+            if !compact && workspace.mode == .edit && workspace.activeDocument != nil {
                 Divider().frame(height: 11).opacity(0.65)
                 StatusBarChipButton {
                     workspace.requestedSettingsTab = "editor"
@@ -581,19 +525,21 @@ private struct WorkspaceStatusBarView: View {
                 .help("Tab indentation width — click to edit in Settings")
             }
 
-            Divider().frame(height: 11).opacity(0.65)
-            StatusBarChipButton {
-                workspace.requestedSettingsTab = "memory"
-                openSettings()
-            } label: {
-                Text(workspace.executionState.memoryMap.name)
-                    .font(workspace.uiFont(11))
-                    .foregroundStyle(.secondary)
+            if !compact {
+                Divider().frame(height: 11).opacity(0.65)
+                StatusBarChipButton {
+                    workspace.requestedSettingsTab = "memory"
+                    openSettings()
+                } label: {
+                    Text(workspace.executionState.memoryMap.name)
+                        .font(workspace.uiFont(11))
+                        .foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+                .help("Active MIPS memory configuration — click to inspect in Settings")
             }
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .layoutPriority(1)
-            .help("Active MIPS memory configuration — click to inspect in Settings")
 
             if let doc = workspace.activeDocument, workspace.mode == .edit {
                 Divider().frame(height: 11).opacity(0.65)
@@ -622,7 +568,8 @@ private struct WorkspaceStatusBarView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: true)
+        .onGeometryChange(for: Bool.self) { [scale = workspace.uiScale] in $0.size.width < 720 * scale } action: { compact = $0 }
+        .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
     }
 }
 
@@ -763,9 +710,6 @@ private struct ThemeAndFXPopoverView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.controlActiveState) private var controlActiveState
     @ViewState private var selectedTab: ThemeFXPopoverTab = .themes
-    @ViewState private var previewTriggerToken: Int = 0
-    @ViewState private var previewTriggerKind: CursorFXInteractivePreview.PreviewTriggerKind = .typeStep
-
     private var theme: MarsTheme { workspace.activeTheme }
 
     private let gridColumns = [
@@ -792,7 +736,14 @@ private struct ThemeAndFXPopoverView: View {
             if selectedTab == .themes {
                 themesTabContent
             } else {
-                cursorAndFXTabContent
+                ScrollView {
+                    CursorPreferencesView(workspace: workspace)
+                        .padding(.horizontal, 2)
+                        .padding(.vertical, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 540)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(16)
@@ -895,195 +846,6 @@ private struct ThemeAndFXPopoverView: View {
         }
     }
 
-    private var cursorAndFXTabContent: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            // Compact interactive live cursor preview
-            VStack(spacing: 6) {
-                CursorFXInteractivePreview(
-                    theme: theme,
-                    settings: workspace.settings,
-                    triggerToken: previewTriggerToken,
-                    triggerKind: previewTriggerKind,
-                    compact: true
-                )
-                .frame(height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.9)
-                )
-
-                HStack(spacing: 6) {
-                    Text("Click preview line or test:")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                    Spacer()
-                    GlassEffectContainer(spacing: 5) {
-                        HStack(spacing: 5) {
-                            Button("Type FX") {
-                                previewTriggerKind = .typeStep
-                                previewTriggerToken &+= 1
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.mini)
-
-                            Button("Jump Ping") {
-                                previewTriggerKind = .longJump
-                                previewTriggerToken &+= 1
-                            }
-                            .buttonStyle(.glass)
-                            .controlSize(.mini)
-                        }
-                    }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Cursor Shape")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Picker("Cursor Shape", selection: editorPrefBinding(\.cursorStyle)) {
-                    ForEach(MarsCursorStyle.allCases) { style in
-                        Text(style.shortLabel).tag(style)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(maxWidth: .infinity)
-            }
-
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Blink")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("Cursor Blink", selection: editorPrefBinding(\.cursorBlinkMode)) {
-                        ForEach(MarsCursorBlinkMode.allCases) { blink in
-                            Text(blink.shortLabel).tag(blink)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Caret Glow")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("Caret Glow", selection: editorPrefBinding(\.cursorGlowIntensity)) {
-                        ForEach(MarsCursorGlowIntensity.allCases) { level in
-                            Text(level.displayName).tag(level)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .disabled(!workspace.settings.typingEffectsEnabled)
-                }
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 8) {
-                Toggle("Typing & Cursor Effects", isOn: editorPrefBinding(\.typingEffectsEnabled))
-                    .font(.callout.weight(.medium))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Motion Trail Style")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("Motion Trail", selection: editorPrefBinding(\.cursorTrailStyle)) {
-                        ForEach(MarsCursorTrailStyle.allCases) { ts in
-                            Text(ts.shortLabel).tag(ts)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.smoothCursorEnabled || !workspace.settings.cursorTrailEnabled)
-                }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Keystroke Particle Style")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Picker("Keystroke FX", selection: editorPrefBinding(\.keystrokeFXStyle)) {
-                        ForEach(MarsKeystrokeFXStyle.allCases) { ks in
-                            Text(ks.shortLabel).tag(ks)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.small)
-                    .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.keystrokeGlowEnabled)
-                }
-
-                LazyVGrid(
-                    columns: [
-                        GridItem(.flexible(), alignment: .leading),
-                        GridItem(.flexible(), alignment: .leading)
-                    ],
-                    spacing: 6
-                ) {
-                    Toggle("Smooth Cursor", isOn: editorPrefBinding(\.smoothCursorEnabled))
-                    Toggle("Motion Trail", isOn: editorPrefBinding(\.cursorTrailEnabled))
-                        .disabled(!workspace.settings.smoothCursorEnabled)
-                    Toggle("Keystroke FX", isOn: editorPrefBinding(\.keystrokeGlowEnabled))
-                    Toggle("Active Line Glow", isOn: editorPrefBinding(\.activeLineGlowEnabled))
-                    Toggle("Jump Sonar Ping", isOn: editorPrefBinding(\.cursorJumpPingEnabled))
-                    Toggle("Syntax-Tint Caret", isOn: editorPrefBinding(\.syntaxAdaptiveCaretEnabled))
-                }
-                .font(.caption)
-                .disabled(!workspace.settings.typingEffectsEnabled)
-            }
-
-            Divider()
-
-            HStack {
-                Text("Suggestions")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Picker("Suggestions", selection: Binding(
-                    get: { workspace.settings.suggestionMode },
-                    set: {
-                        workspace.settings.suggestionMode = $0
-                        workspace.saveEditorPreferences(rerunLiveAnalysis: true)
-                    }
-                )) {
-                    ForEach(MipsSuggestionMode.allCases) { m in
-                        Text(m.shortLabel).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
-            }
-
-            Toggle("Auto-Save Files Automatically", isOn: editorPrefBinding(\.autoSaveEnabled))
-                .font(.callout)
-        }
-    }
-
-    private func editorPrefBinding<T>(_ kp: WritableKeyPath<MarsSettingsModel, T>) -> Binding<T> {
-        Binding(
-            get: { workspace.settings[keyPath: kp] },
-            set: { val in
-                workspace.settings[keyPath: kp] = val
-                workspace.saveEditorPreferences()
-                if kp == \MarsSettingsModel.cursorTrailStyle || kp == \MarsSettingsModel.cursorStyle {
-                    previewTriggerKind = .longJump
-                    previewTriggerToken &+= 1
-                } else if kp == \MarsSettingsModel.keystrokeFXStyle {
-                    previewTriggerKind = .typeStep
-                    previewTriggerToken &+= 1
-                }
-            }
-        )
-    }
 }
 
 // MARK: - Main Workspace Window View
@@ -1092,7 +854,12 @@ public struct MainWorkspaceView: View {
     @Bindable var workspace: MarsWorkspace
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ViewState private var columnVisibility: NavigationSplitViewVisibility = .all
+    @SceneStorage("mars.sidebarVisible") private var sidebarVisible = false
+
+    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { sidebarVisible ? .all : .detailOnly },
+                set: { sidebarVisible = $0 != .detailOnly })
+    }
     @ViewState private var pendingPopupInputId: Int? = nil
     @ViewState private var pendingDialogId: Int? = nil
 
@@ -1103,7 +870,7 @@ public struct MainWorkspaceView: View {
     // via MarsWindowRegistry.shared.attach(to:) to guard dirty tabs on close without double-installing.
 
     public var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(columnVisibility: columnVisibility) {
             SidebarView(workspace: workspace)
         } detail: {
             VStack(spacing: 0) {
@@ -1144,13 +911,10 @@ public struct MainWorkspaceView: View {
                 )
         }
         .navigationTitle(workspace.activeDocument?.displayName ?? "Untitled")
-        .navigationSubtitle(
-            workspace.mode == .edit
-                ? "\(theme.name) • \(workspace.settings.suggestionMode.shortLabel)"
-                : (workspace.isAssembledSourceStale
-                    ? "Execute • Modified (Reassemble ⌘B)"
-                    : "Execute • \(workspace.statusHeadline)")
-        )
+        .onChange(of: workspace.folderRevealRequest, initial: true) { _, request in
+            // A folder passed at launch is opened before the window is mounted.
+            if request > 0 { sidebarVisible = true }
+        }
         .preferredColorScheme(.dark)
         .tint(theme.accentColor)
         .overlay {
@@ -1165,8 +929,8 @@ public struct MainWorkspaceView: View {
             // Leading: Mode Switcher (Edit / Execute)
             ToolbarItem(placement: .navigation) {
                 Picker("Mode", selection: $workspace.mode) {
-                    Label("Edit", systemImage: "pencil.line").tag(WorkspaceMode.edit)
-                    Label("Execute", systemImage: "cpu").tag(WorkspaceMode.execute)
+                    Text("Edit").tag(WorkspaceMode.edit)
+                    Text("Execute").tag(WorkspaceMode.execute)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -1178,24 +942,30 @@ public struct MainWorkspaceView: View {
 
             // Center / Principal: Assemble & Execution Transport Cluster
             ToolbarItemGroup(placement: .principal) {
+                let showReassemble = !workspace.showOnboardingTour && workspace.isAssembledSourceStale
                 Button {
-                    Task { await workspace.assembleActiveDocument() }
+                    workspace.perform(.assemble)
                 } label: {
-                    Label("Assemble", systemImage: "hammer.fill")
+                    HStack(spacing: 5) {
+                        Image(systemName: "hammer.fill")
+                        Text(showReassemble ? "Reassemble" : "Assemble")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
                 }
-                .tint(workspace.isAssembledSourceStale && !workspace.executionState.running ? Color.orange : nil)
-                .help(workspace.isAssembledSourceStale ? "Source Modified — Click to Reassemble (F3 / ⌘B)" : "Assemble Current File (F3 / ⌘B)")
-                .accessibilityLabel(workspace.isAssembledSourceStale ? "Reassemble Modified Program" : "Assemble Program")
-                .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+                .tint(showReassemble && !workspace.executionState.running ? Color.orange : nil)
+                .help(showReassemble ? "Source Modified — Click to Reassemble (F3 / ⌘B)" : "Assemble Current File (F3 / ⌘B)")
+                .accessibilityLabel(showReassemble ? "Reassemble Modified Program" : "Assemble Program")
+                .disabled(!workspace.canPerform(.assemble))
 
                 Button {
-                    Task { await workspace.runProgram() }
+                    workspace.perform(.run)
                 } label: {
                     Label("Run", systemImage: "play.fill")
+                        .foregroundStyle(workspace.canPerform(.run) ? Color.green : Color.primary.opacity(0.32))
                 }
                 .help("Run Program (F5 / ⌘R)")
                 .accessibilityLabel("Run Program")
-                .disabled(!workspace.canRunOrStep)
+                .disabled(!workspace.canPerform(.run))
 
                 Button {
                     Task { await workspace.pauseExecution() }
@@ -1208,22 +978,22 @@ public struct MainWorkspaceView: View {
                 .disabled(!workspace.executionState.running)
 
                 Button {
-                    Task { await workspace.stepForward() }
+                    workspace.perform(.step)
                 } label: {
                     Label("Step", systemImage: "arrow.forward.to.line")
                 }
                 .help("Step Forward One Instruction (F7 / ⌘')")
                 .accessibilityLabel("Step Forward")
-                .disabled(!workspace.canRunOrStep)
+                .disabled(!workspace.canPerform(.step))
 
                 Button {
-                    Task { await workspace.stepBackward() }
+                    workspace.perform(.backstep)
                 } label: {
                     Label("Backstep", systemImage: "arrow.uturn.backward")
                 }
                 .help("Undo Last Instruction Step (F8 / ⇧⌘')")
                 .accessibilityLabel("Step Backward")
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running || !workspace.executionState.canBackstep || workspace.isSimulatorCommandInFlight)
+                .disabled(!workspace.canPerform(.backstep))
 
                 Button {
                     Task { await workspace.stopExecution() }
@@ -1236,28 +1006,22 @@ public struct MainWorkspaceView: View {
                 .disabled(!workspace.hasPendingStop)
 
                 Button {
-                    Task { await workspace.resetSimulator() }
+                    workspace.perform(.reset)
                 } label: {
                     Label("Reset", systemImage: "arrow.counterclockwise")
                 }
                 .help("Reset Memory and Registers (F12 / ⇧⌘R)")
                 .accessibilityLabel("Reset Simulator")
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+                .disabled(!workspace.canPerform(.reset))
             }
 
             ToolbarSpacer(.fixed)
 
-            // Standalone UI Scale control (kept separate from icon-only glass group per HIG)
             ToolbarItem(placement: .automatic) {
                 Button {
                     workspace.showScalePopover.toggle()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "textformat.size")
-                        Text(workspace.uiScalePercentText)
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    }
-                    .padding(.horizontal, 4)
+                    Label("Scale and Font", systemImage: "textformat.size")
                 }
                 .help("Scale Entire Interface & Pick Font — Current: \(workspace.uiScalePercentText) (⌘+ / ⌘- / ⌘0)")
                 .accessibilityLabel("UI Scale \(workspace.uiScalePercentText)")
@@ -1296,17 +1060,15 @@ public struct MainWorkspaceView: View {
 
             // Trailing Utilities Cluster
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    Task { await workspace.prepareDumpMemory() }
-                } label: {
-                    Label("Dump Memory", systemImage: "square.and.arrow.down")
-                }
-                .help("Dump Memory to File (⌘D)")
-                .accessibilityLabel("Dump Memory")
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running)
-
                 Menu {
-                    Section("Native Liquid Glass Tools") {
+                    Button {
+                        Task { await workspace.prepareDumpMemory() }
+                    } label: {
+                        Label("Dump Memory…", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(!workspace.executionState.assembled || workspace.executionState.running)
+
+                    Section("Hardware & Tools") {
                         ForEach(NativeToolKind.allCases) { tool in
                             Button {
                                 workspace.activeNativeTool = tool

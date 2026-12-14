@@ -173,7 +173,7 @@ final class MipsEditorViewPool {
             tv.usesFindBar = false
             tv.drawsBackground = true
             tv.textContainer?.lineFragmentPadding = 2
-            tv.textContainerInset = NSSize(width: 5, height: 10)
+            tv.textContainerInset = NSSize(width: 12, height: 14)
             tv.minSize = NSSize(width: 0, height: 400)
             tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
             tv.isVerticallyResizable = true
@@ -312,6 +312,7 @@ public struct MipsEditorPaneView: View {
     @ViewState private var findMatchCount: Int = 0
     @ViewState private var findCurrentMatchIndex: Int = 0
     @ViewState private var hoveredCompletionId: String? = nil
+    @ViewState private var compactTabActions = false
     @ViewState private var hoveredTabId: UUID? = nil
     @ViewState private var measuredCompletionFooterKey: String = ""
     @ViewState private var measuredCompletionFooterHeight: CGFloat = 0
@@ -516,17 +517,15 @@ public struct MipsEditorPaneView: View {
     // MARK: - Document Tab Strip + Smart/Original Switcher + Auto-Save Toggle
 
     private var documentTabStrip: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 0) {
                         ForEach(workspace.documents) { doc in
                             tabItemView(for: doc)
                                 .id(doc.id)
                         }
                     }
-                    .padding(.leading, 10)
-                    .padding(.vertical, 5)
                 }
                 .onChange(of: workspace.activeDocumentId) { _, newId in
                     if let newId {
@@ -537,7 +536,6 @@ public struct MipsEditorPaneView: View {
                 }
             }
 
-            // Always-visible New File / Template (+) button pinned right next to tabs
             Menu {
                 Button("Blank MIPS File") { workspace.newDocument() }
                 Divider()
@@ -545,29 +543,22 @@ public struct MipsEditorPaneView: View {
                     Button(tpl.name) { workspace.newDocument(from: tpl) }
                 }
             } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11 * s, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24 * s, height: 22 * s)
-                    .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
-                    )
+                Label("New file", systemImage: "plus")
+                    .labelStyle(.iconOnly)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
+            .frame(width: 26)
             .help("New MIPS File or Template (⌘N / ⇧⌘N)")
 
-            // Right side of tab bar: 1-Click Format, Smart IDE / Original MARS & Auto-Save pills (responsive via ViewThatFits)
-            ViewThatFits(in: .horizontal) {
-                tabBarModeControls(compact: false)
-                tabBarModeControls(compact: true)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.trailing, 10)
+            Divider().frame(height: 14)
+            tabBarModeControls
+                .labelStyle(MarsActionLabelStyle(compact: compactTabActions))
         }
+        .onGeometryChange(for: Bool.self) { [s] in $0.size.width < 510 * s } action: { compactTabActions = $0 }
+        .padding(.trailing, 10)
+        .frame(height: 36 * s)
         .marsGlassBar(theme: theme, style: glassStyle, topSpecular: false)
     }
 
@@ -624,45 +615,11 @@ public struct MipsEditorPaneView: View {
             }
             .frame(width: 18, height: 18)
         }
-        .padding(.leading, 10 * s)
-        .padding(.trailing, 5 * s)
-        .padding(.vertical, 3.5 * s)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if isSelected {
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            theme.accentColor.opacity(0.22),
-                            theme.accentColor.opacity(0.11)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            } else if isHovered {
-                shape.fill(Color.white.opacity(0.065))
-            }
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(
-                    isSelected
-                        ? theme.accentColor.opacity(0.45)
-                        : (isHovered ? Color.white.opacity(0.12) : Color.clear),
-                    lineWidth: 0.9
-                )
-        )
-        .overlay(alignment: .bottom) {
-            if isSelected {
-                Capsule()
-                    .fill(hasError ? Color.red : theme.accentColor)
-                    .frame(height: 2)
-                    .padding(.horizontal, 12)
-                    .offset(y: -0.5)
-            }
-        }
-        .contentShape(Rectangle())
+        .padding(.leading, 14 * s)
+        .padding(.trailing, 9 * s)
+        .frame(height: 36 * s)
+        .modifier(MarsTabHighlight(selected: isSelected, hovered: isHovered,
+                                   accent: hasError ? .red : theme.accentColor))
         .onHover { hovering in
             if hovering {
                 hoveredTabId = doc.id
@@ -712,92 +669,30 @@ public struct MipsEditorPaneView: View {
         }
     }
 
-    private func tabBarModeControls(compact: Bool) -> some View {
-        let canFormat = workspace.activeDocument != nil && !workspace.executionState.running
-
-        return HStack(spacing: 6) {
+    private var tabBarModeControls: some View {
+        let smart = workspace.settings.suggestionMode == .smart
+        return HStack(spacing: 8) {
             Button {
                 workspace.requestFormatActiveDocument()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: workspace.recentlyFormatted ? "checkmark" : "wand.and.stars")
-                    if !compact {
-                        Text("Format")
-                            .lineLimit(1)
-                    }
-                }
-                .font(workspace.uiFont(10.5, weight: .semibold))
-                .padding(.horizontal, compact ? 6 : 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(workspace.recentlyFormatted ? Color.green.opacity(0.18) : Color.white.opacity(0.08))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(
-                            workspace.recentlyFormatted ? Color.green.opacity(0.35) : Color.white.opacity(0.10),
-                            lineWidth: 0.75
-                        )
-                )
-                .foregroundStyle(workspace.recentlyFormatted ? Color.green : Color.primary)
+                Label("Format", systemImage: workspace.recentlyFormatted ? "checkmark" : "text.alignleft")
             }
-            .buttonStyle(.plain)
-            .disabled(!canFormat)
-            .opacity(canFormat ? 1 : 0.45)
-            .accessibilityLabel("Format MIPS Code")
-            .help("Format & align MIPS code for readability without changing instructions (⇧⌘F)")
-
-            Divider()
-                .frame(height: 12)
-                .opacity(0.6)
+            .disabled(workspace.activeDocument == nil || workspace.executionState.running)
+            .help("Format MIPS code (⇧⌘F)")
 
             Button {
-                workspace.settings.suggestionMode = (workspace.settings.suggestionMode == .smart) ? .original : .smart
+                workspace.settings.suggestionMode = smart ? .original : .smart
                 workspace.syncBackendSettings()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: workspace.settings.suggestionMode.symbolName)
-                    if !compact {
-                        Text(workspace.settings.suggestionMode == .smart ? "Smart IDE" : "Original MARS")
-                            .lineLimit(1)
-                    }
-                }
-                .font(workspace.uiFont(10.5, weight: .semibold))
-                .padding(.horizontal, compact ? 6 : 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(workspace.settings.suggestionMode == .smart ? theme.accentColor.opacity(0.18) : Color.white.opacity(0.08))
-                )
-                .foregroundStyle(workspace.settings.suggestionMode == .smart ? theme.accentColor : .secondary)
+                Label(smart ? "Smart IDE" : "Original MARS", systemImage: workspace.settings.suggestionMode.symbolName)
             }
-            .buttonStyle(.plain)
-            .help("Toggle between Smart IDE (VS Code-style live bug checks & quick fixes) and Original MARS syntax suggestions")
-
-            Button {
-                workspace.settings.autoSaveEnabled.toggle()
-                workspace.syncBackendSettings()
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: workspace.settings.autoSaveEnabled ? "checkmark.circle.fill" : "circle.dashed")
-                    if !compact {
-                        Text("Auto-Save")
-                            .lineLimit(1)
-                    }
-                }
-                .font(workspace.uiFont(10.5, weight: .medium))
-                .padding(.horizontal, compact ? 6 : 7)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(workspace.settings.autoSaveEnabled ? Color.green.opacity(0.15) : Color.white.opacity(0.06))
-                )
-                .foregroundStyle(workspace.settings.autoSaveEnabled ? Color.green : .secondary)
-            }
-            .buttonStyle(.plain)
-            .help("Toggle automatic saving of opened files while typing")
+            .help("Switch between Smart IDE live checks and Original MARS suggestions")
         }
+        .font(workspace.uiFont(11.5, weight: .medium))
+        .buttonStyle(.borderless)
+        .tint(.secondary)
+        .lineLimit(1)
+        .fixedSize()
     }
 
     // MARK: - VS Code-Style Smart Diagnostic Banner
@@ -2500,7 +2395,11 @@ final class CursorEffectsOverlayView: NSView {
     }
     var effectsMasterEnabled: Bool = true {
         didSet {
-            if !effectsMasterEnabled { clearTransientFX() }
+            guard oldValue != effectsMasterEnabled else { return }
+            if !effectsMasterEnabled {
+                clearTransientFX()
+                stopDisplayLink()
+            }
             updateCaretLayerAppearance()
             updateIdleBlinkState()
         }
@@ -2536,6 +2435,7 @@ final class CursorEffectsOverlayView: NSView {
 
     override var isHidden: Bool {
         didSet {
+            guard oldValue != isHidden else { return }
             if isHidden {
                 suspendAllAnimations()
             } else {
@@ -2551,6 +2451,8 @@ final class CursorEffectsOverlayView: NSView {
     private var trailingTopRect: CGRect = .zero
     private var trailingBottomRect: CGRect = .zero
     private var targetRect: CGRect = .zero
+    private var motion: MarsCursorMotion?
+    private var motionTime: CGFloat = 0
     private var glideVelocity: CGPoint = .zero
     private var lastDrawnFXDirtyRect: CGRect = .null
     private var hasInitializedRect = false
@@ -2564,12 +2466,10 @@ final class CursorEffectsOverlayView: NSView {
     private var ripples: [KeyGlowRipple] = []
 
     nonisolated(unsafe) private var displayLinkObj: CADisplayLink?
-    nonisolated(unsafe) private var classicBlinkTimer: Timer?
     nonisolated(unsafe) private var windowObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var appObservers: [NSObjectProtocol] = []
     nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     private var lastFrameTimestamp: CFTimeInterval = 0
-    private var classicBlinkVisible: Bool = true
 
     private static let pulseAnimationKey = "marsSmoothPulse"
     private static let sharedColorSpace = CGColorSpaceCreateDeviceRGB()
@@ -2589,12 +2489,11 @@ final class CursorEffectsOverlayView: NSView {
 
     private var hasTransientMotion: Bool {
         guard !reduceMotion else { return false }
-        if hasInitializedRect && currentRect != targetRect { return true }
+        if motion != nil { return true }
         if trailAlpha > 0.01 { return true }
         if !trailSamples.isEmpty || !ghostEchoes.isEmpty || !beams.isEmpty { return true }
         if !lineSweeps.isEmpty || !jumpPings.isEmpty { return true }
         if !ripples.isEmpty || !particles.isEmpty { return true }
-        if abs(glideVelocity.x) > 4 || abs(glideVelocity.y) > 4 { return true }
         return false
     }
 
@@ -2611,8 +2510,6 @@ final class CursorEffectsOverlayView: NSView {
     deinit {
         displayLinkObj?.invalidate()
         displayLinkObj = nil
-        classicBlinkTimer?.invalidate()
-        classicBlinkTimer = nil
         for obs in windowObservers { NotificationCenter.default.removeObserver(obs) }
         for obs in appObservers { NotificationCenter.default.removeObserver(obs) }
         for obs in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(obs) }
@@ -2720,14 +2617,8 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     private func handleActivityStateChanged() {
-        if !canAnimateAndShowCaret {
-            stopDisplayLink()
-            stopClassicBlinkTimer()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            cursorLayer.removeAnimation(forKey: Self.pulseAnimationKey)
-            cursorLayer.isHidden = true
-            CATransaction.commit()
+        guard canAnimateAndShowCaret else {
+            suspendAllAnimations()
             return
         }
 
@@ -2741,7 +2632,6 @@ final class CursorEffectsOverlayView: NSView {
 
     func suspendAllAnimations() {
         stopDisplayLink()
-        stopClassicBlinkTimer()
         clearTransientFX()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2759,6 +2649,11 @@ final class CursorEffectsOverlayView: NSView {
             || !jumpPings.isEmpty
             || !ripples.isEmpty
             || !particles.isEmpty
+        motion = nil
+        currentRect = targetRect
+        previousRect = targetRect
+        trailingTopRect = targetRect
+        trailingBottomRect = targetRect
         trailAlpha = 0
         glideVelocity = .zero
         trailSamples.removeAll()
@@ -2775,24 +2670,17 @@ final class CursorEffectsOverlayView: NSView {
 
     func updateTargetRect(_ rect: CGRect, immediate: Bool, allowAutoPing: Bool = true) {
         guard rect.height > 0 else { return }
-        let allowGlide = effectsMasterEnabled && smoothCursorEnabled && !reduceMotion && canAnimateAndShowCaret
-
-        if !hasInitializedRect || immediate || !allowGlide {
-            let oldRect = currentRect
-            let wasInit = hasInitializedRect
-            previousRect = rect
-            currentRect = rect
-            trailingTopRect = rect
-            trailingBottomRect = rect
+        // AppKit can report the same insertion via selection, text and layout callbacks.
+        if hasInitializedRect && !immediate && rect == targetRect { return }
+        let path = MarsCursorMotion(from: currentRect, to: rect)
+        let canMove = hasInitializedRect && !immediate && effectsMasterEnabled &&
+            !reduceMotion && canAnimateAndShowCaret
+        if !canMove || !smoothCursorEnabled || path.duration == 0 {
             targetRect = rect
-            glideVelocity = .zero
-            trailAlpha = 0
+            clearTransientFX()
             hasInitializedRect = true
-            if wasInit && allowAutoPing && effectsMasterEnabled && jumpPingEnabled && !reduceMotion && canAnimateAndShowCaret {
-                let dist = hypot(rect.midX - oldRect.midX, rect.midY - oldRect.midY)
-                if dist > max(72, rect.height * 3.6) {
-                    spawnJumpPing(at: rect)
-                }
+            if canMove && allowAutoPing && path.isJump {
+                spawnJumpPing(at: rect)
             }
             updateCaretLayerAppearance()
             if hasTransientMotion && canAnimateAndShowCaret {
@@ -2802,17 +2690,19 @@ final class CursorEffectsOverlayView: NSView {
                 updateIdleBlinkState()
             }
         } else {
+            motion = path
+            motionTime = 0
             let dx = rect.midX - currentRect.midX
             let dy = rect.midY - currentRect.midY
             let dist = hypot(dx, dy)
             if dist > 2.0 {
                 previousRect = currentRect
                 if cursorTrailEnabled {
-                    trailAlpha = min(0.86, max(0.32, dist / 68.0))
+                    trailAlpha = min(0.74, max(0.18, dist / 88.0))
                     switch trailStyle {
                     case .comet:
                         let shaped = shapedRect(from: currentRect)
-                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: min(0.22, max(0.11, dist / 950.0))))
+                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: path.duration + 0.025))
                         if trailSamples.count > 12 {
                             trailSamples.removeFirst(trailSamples.count - 12)
                         }
@@ -2858,22 +2748,12 @@ final class CursorEffectsOverlayView: NSView {
                 } else {
                     trailAlpha = 0
                 }
-
-                // Auto sonar ping when jumping across several lines or far along a long line
-                if allowAutoPing && jumpPingEnabled && (abs(dy) > rect.height * 3.2 || dist > 260) {
-                    spawnJumpPing(at: rect)
-                }
             }
             targetRect = rect
-            if hasTransientMotion {
-                pauseIdleBlinkDuringMotion()
-                updateCaretLayerAppearance()
-                ensureDisplayLinkRunning()
-                invalidateFXDirtyRect()
-            } else {
-                updateCaretLayerAppearance()
-                updateIdleBlinkState()
-            }
+            pauseIdleBlinkDuringMotion()
+            updateCaretLayerAppearance()
+            ensureDisplayLinkRunning()
+            invalidateFXDirtyRect()
         }
     }
 
@@ -2881,16 +2761,16 @@ final class CursorEffectsOverlayView: NSView {
         guard effectsMasterEnabled && jumpPingEnabled && !reduceMotion && canAnimateAndShowCaret && rect.height > 0 else { return }
         let shaped = shapedRect(from: rect)
         let center = CGPoint(x: shaped.midX, y: shaped.midY)
+        // Go to Line can also fire the selection delegate. Keep one destination marker.
+        jumpPings.removeAll(keepingCapacity: true)
         jumpPings.append(JumpPing(
             center: center,
             age: 0,
-            maxAge: 0.38,
-            maxRadius: max(22, rect.height * 1.45),
+            maxAge: 0.31,
+            maxRadius: max(12, rect.height * 0.78),
             color: accentColor
         ))
-        if jumpPings.count > 3 {
-            jumpPings.removeFirst(jumpPings.count - 3)
-        }
+        pauseIdleBlinkDuringMotion()
         ensureDisplayLinkRunning()
         invalidateFXDirtyRect()
     }
@@ -2900,51 +2780,33 @@ final class CursorEffectsOverlayView: NSView {
         let shaped = shapedRect(from: rect)
         let c = CGPoint(x: shaped.midX, y: shaped.midY)
 
+        pauseIdleBlinkDuringMotion()
         if kind == .newline {
             lineSweeps.append(LineSweepFlash(
-                origin: CGPoint(x: rect.minX, y: rect.minY + 1),
-                width: max(95, rect.height * 7.5),
-                height: max(10, rect.height - 2),
+                origin: CGPoint(x: rect.minX, y: rect.maxY - 2.5),
+                width: max(30, rect.width * 6),
+                height: 1.5,
                 age: 0,
-                maxAge: 0.24,
+                maxAge: 0.22,
                 color: accentColor
             ))
-            if lineSweeps.count > 3 { lineSweeps.removeFirst(lineSweeps.count - 3) }
-            ripples.append(KeyGlowRipple(
-                center: c,
-                life: 0,
-                maxLife: 0.24,
-                maxRadius: max(13, rect.height * 0.90),
-                strokedOnly: true,
-                lineWidth: 1.35,
-                color: accentColor
-            ))
+            if lineSweeps.count > 2 { lineSweeps.removeFirst() }
             ensureDisplayLinkRunning()
             invalidateFXDirtyRect()
             return
         }
 
         if kind == .delete {
-            // Subtle inward-contracting sparks on backspace/delete
-            for _ in 0..<3 {
-                let angle = CGFloat.random(in: 0..<(2 * .pi))
-                let dist = CGFloat.random(in: 8...15)
-                let sx = c.x + cos(angle) * dist
-                let sy = c.y + sin(angle) * dist
-                let speed = dist / 0.17
+            // Collapse a short stroke toward the insertion point from the erased cell.
+            let distance = min(12, rect.width)
+            for y in [-2.5, 2.5] as [CGFloat] {
                 particles.append(SparkParticle(
-                    x: sx, y: sy,
-                    vx: -cos(angle) * speed,
-                    vy: -sin(angle) * speed,
-                    gravity: 0,
-                    life: 0,
-                    maxLife: 0.17,
-                    size: CGFloat.random(in: 1.6...2.4),
-                    color: secondaryAccentColor.blended(withFraction: 0.25, of: .white) ?? secondaryAccentColor,
-                    glyph: .spark
+                    x: c.x + distance, y: c.y + y, vx: -distance * 10, vy: -y * 10,
+                    gravity: 0, life: 0, maxLife: 0.13, size: 2,
+                    color: accentColor, glyph: .spark
                 ))
             }
-            if particles.count > 56 { particles.removeFirst(particles.count - 56) }
+            if particles.count > 24 { particles.removeFirst(particles.count - 24) }
             ensureDisplayLinkRunning()
             invalidateFXDirtyRect()
             return
@@ -2953,31 +2815,20 @@ final class CursorEffectsOverlayView: NSView {
         let isAuto = (kind == .autocomplete)
         switch keystrokeFXStyle {
         case .ember:
+            // Lift a pair of small embers beside the caret, keeping the typed glyph clear.
             ripples.append(KeyGlowRipple(
-                center: c,
-                life: 0,
-                maxLife: isAuto ? 0.30 : 0.22,
-                maxRadius: max(12, rect.height * (isAuto ? 1.25 : 0.88)),
-                strokedOnly: false,
-                lineWidth: 0,
-                color: accentColor
+                center: c, life: 0, maxLife: isAuto ? 0.24 : 0.16,
+                maxRadius: rect.height * (isAuto ? 0.9 : 0.55), strokedOnly: false,
+                lineWidth: 0, color: accentColor
             ))
-            let sparkCount = isAuto ? 8 : 5
-            for i in 0..<sparkCount {
-                let angle = CGFloat.random(in: 0..<(2 * .pi))
-                let speed = CGFloat.random(in: isAuto ? 28...76 : 18...56)
-                let col = (i % 3 == 0)
-                    ? (accentColor.blended(withFraction: 0.45, of: .white) ?? accentColor)
-                    : (i % 2 == 0 ? accentColor : secondaryAccentColor)
+            for index in 0..<(isAuto ? 4 : 2) {
+                let lane = CGFloat(index)
                 particles.append(SparkParticle(
-                    x: c.x, y: c.y,
-                    vx: cos(angle) * speed,
-                    vy: sin(angle) * speed - 14,
-                    gravity: 58,
-                    life: 0,
-                    maxLife: CGFloat.random(in: 0.20...0.36),
-                    size: CGFloat.random(in: 1.8...3.1),
-                    color: col,
+                    x: c.x + 1, y: c.y + rect.height * 0.12,
+                    vx: 15 + lane * 11, vy: -54 + lane * 21,
+                    gravity: 30, life: 0, maxLife: 0.17 + lane * 0.018,
+                    size: index.isMultiple(of: 2) ? 1.7 : 2.1,
+                    color: index.isMultiple(of: 2) ? accentColor : secondaryAccentColor,
                     glyph: .spark
                 ))
             }
@@ -3014,7 +2865,7 @@ final class CursorEffectsOverlayView: NSView {
                 lineWidth: 1.1,
                 color: accentColor
             ))
-            let shardCount = isAuto ? 9 : 5
+            let shardCount = isAuto ? 6 : 3
             let palette = syntaxPalette.isEmpty ? [accentColor] : syntaxPalette
             for i in 0..<shardCount {
                 let angle = CGFloat.random(in: 0..<(2 * .pi))
@@ -3037,7 +2888,7 @@ final class CursorEffectsOverlayView: NSView {
             }
 
         case .binary:
-            let bitCount = isAuto ? 6 : 3
+            let bitCount = isAuto ? 4 : 2
             for i in 0..<bitCount {
                 let spreadX = CGFloat.random(in: -22...22)
                 let speedY = CGFloat.random(in: -48 ... -22)
@@ -3058,8 +2909,8 @@ final class CursorEffectsOverlayView: NSView {
             }
         }
 
-        if ripples.count > 12 { ripples.removeFirst(ripples.count - 12) }
-        if particles.count > 56 { particles.removeFirst(particles.count - 56) }
+        if ripples.count > 5 { ripples.removeFirst(ripples.count - 5) }
+        if particles.count > 24 { particles.removeFirst(particles.count - 24) }
         ensureDisplayLinkRunning()
         invalidateFXDirtyRect()
     }
@@ -3082,8 +2933,8 @@ final class CursorEffectsOverlayView: NSView {
             let speedY = min(1.0, abs(glideVelocity.y) / 680.0)
             switch cursorStyle {
             case .bar, .thickBar:
-                let extraW = speedX * 2.2
-                let extraH = speedY * 2.6 - speedX * 1.1
+                let extraW = speedX * 1.25
+                let extraH = speedY * 1.6 - speedX * 0.6
                 drawRect = CGRect(
                     x: drawRect.minX - (glideVelocity.x > 0 ? extraW * 0.65 : extraW * 0.35),
                     y: drawRect.minY - extraH * 0.5,
@@ -3104,6 +2955,13 @@ final class CursorEffectsOverlayView: NSView {
         }
 
         cursorLayer.isHidden = false
+        // Align the resting caret to device pixels on both Retina and external displays.
+        if motion == nil, let scale = window?.backingScaleFactor {
+            drawRect.origin.x = (drawRect.minX * scale).rounded() / scale
+            drawRect.origin.y = (drawRect.minY * scale).rounded() / scale
+            drawRect.size.width = (drawRect.width * scale).rounded() / scale
+            drawRect.size.height = (drawRect.height * scale).rounded() / scale
+        }
         cursorLayer.frame = drawRect
 
         let showInnerCore = effectsMasterEnabled && !reduceMotion && glowIntensity != .off
@@ -3193,7 +3051,6 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     private func pauseIdleBlinkDuringMotion() {
-        stopClassicBlinkTimer()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursorLayer.removeAnimation(forKey: Self.pulseAnimationKey)
@@ -3202,7 +3059,6 @@ final class CursorEffectsOverlayView: NSView {
     }
 
     private func updateIdleBlinkState() {
-        stopClassicBlinkTimer()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         cursorLayer.removeAnimation(forKey: Self.pulseAnimationKey)
@@ -3216,48 +3072,22 @@ final class CursorEffectsOverlayView: NSView {
         cursorLayer.isHidden = false
         cursorLayer.opacity = 1.0
 
-        let effectiveBlink: MarsCursorBlinkMode = reduceMotion && blinkMode == .smoothPulse ? .solid : blinkMode
-        switch effectiveBlink {
-        case .solid:
-            CATransaction.commit()
-
-        case .smoothPulse:
-            // Pure GPU-composited Core Animation pulse -> ~0% idle CPU!
-            let pulse = CABasicAnimation(keyPath: "opacity")
-            pulse.fromValue = 1.0
-            pulse.toValue = 0.24
-            pulse.duration = 0.68
-            pulse.autoreverses = true
-            pulse.repeatCount = .infinity
-            pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            cursorLayer.add(pulse, forKey: Self.pulseAnimationKey)
-            CATransaction.commit()
-
-        case .classicBlink:
-            CATransaction.commit()
-            classicBlinkVisible = true
-            let timer = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    guard self.canAnimateAndShowCaret, !self.hasTransientMotion else {
-                        self.stopClassicBlinkTimer()
-                        return
-                    }
-                    self.classicBlinkVisible.toggle()
-                    CATransaction.begin()
-                    CATransaction.setDisableActions(true)
-                    self.cursorLayer.opacity = self.classicBlinkVisible ? 1.0 : 0.0
-                    CATransaction.commit()
-                }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            classicBlinkTimer = timer
+        defer { CATransaction.commit() }
+        guard !reduceMotion, !hasTransientMotion, blinkMode != .solid else { return }
+        let pulse = CAKeyframeAnimation(keyPath: "opacity")
+        if blinkMode == .classicBlink {
+            pulse.values = [1, 0, 1]
+            pulse.keyTimes = [0, 0.5, 1]
+            pulse.duration = 1.06
+            pulse.calculationMode = .discrete
+        } else {
+            pulse.values = [1, 1, 0.38, 1]
+            pulse.keyTimes = [0, 0.22, 0.61, 1]
+            pulse.duration = 1.55
+            pulse.timingFunctions = Array(repeating: CAMediaTimingFunction(name: .easeInEaseOut), count: 3)
         }
-    }
-
-    private func stopClassicBlinkTimer() {
-        classicBlinkTimer?.invalidate()
-        classicBlinkTimer = nil
+        pulse.repeatCount = .infinity
+        cursorLayer.add(pulse, forKey: Self.pulseAnimationKey)
     }
 
     private func ensureDisplayLinkRunning() {
@@ -3350,57 +3180,31 @@ final class CursorEffectsOverlayView: NSView {
         var caretMoved = false
         var fxNeedsRedraw = false
 
-        if hasInitializedRect && currentRect != targetRect {
+        if let motion {
             let oldOrigin = currentRect.origin
-            let dx = targetRect.origin.x - currentRect.origin.x
-            let dy = targetRect.origin.y - currentRect.origin.y
-            let dw = targetRect.width - currentRect.width
-            let dh = targetRect.height - currentRect.height
-            if abs(dx) > 0.18 || abs(dy) > 0.18 || abs(dw) > 0.18 || abs(dh) > 0.18 {
-                let factor: CGFloat = (effectsMasterEnabled && smoothCursorEnabled && !reduceMotion)
-                    ? (1.0 - exp(-32.0 * dt))
-                    : 1.0
-                currentRect.origin.x += dx * factor
-                currentRect.origin.y += dy * factor
-                currentRect.size.width += dw * factor
-                currentRect.size.height += dh * factor
-                glideVelocity = CGPoint(
-                    x: (currentRect.origin.x - oldOrigin.x) / dt,
-                    y: (currentRect.origin.y - oldOrigin.y) / dt
-                )
-                caretMoved = true
-
-                if effectsMasterEnabled && cursorTrailEnabled && trailStyle == .comet {
+            motionTime += dt
+            currentRect = motion.cell(at: motionTime)
+            caretMoved = true
+            if motionTime >= motion.duration {
+                self.motion = nil
+                glideVelocity = .zero
+            } else {
+                glideVelocity = CGPoint(x: (currentRect.minX - oldOrigin.x) / dt,
+                                        y: (currentRect.minY - oldOrigin.y) / dt)
+                if cursorTrailEnabled && trailStyle == .comet {
                     let shaped = shapedRect(from: currentRect)
-                    let shouldAppend: Bool
-                    if let last = trailSamples.last {
-                        shouldAppend = hypot(shaped.midX - last.rect.midX, shaped.midY - last.rect.midY) > 2.5
-                    } else {
-                        shouldAppend = true
-                    }
-                    if shouldAppend {
-                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: 0.14))
-                        if trailSamples.count > 12 { trailSamples.removeFirst(trailSamples.count - 12) }
+                    if let last = trailSamples.last,
+                       hypot(shaped.midX - last.rect.midX, shaped.midY - last.rect.midY) > 3 {
+                        trailSamples.append(TrailSample(rect: shaped, age: 0, maxAge: 0.09))
+                        if trailSamples.count > 10 { trailSamples.removeFirst() }
                         fxNeedsRedraw = true
                     }
                 }
-            } else {
-                currentRect = targetRect
-                glideVelocity = .zero
-                caretMoved = true
             }
-        } else if abs(glideVelocity.x) > 0.5 || abs(glideVelocity.y) > 0.5 {
-            let decay = exp(-28.0 * dt)
-            glideVelocity.x *= decay
-            glideVelocity.y *= decay
-            if abs(glideVelocity.x) <= 4 && abs(glideVelocity.y) <= 4 {
-                glideVelocity = .zero
-            }
-            caretMoved = true
         }
 
         if trailAlpha > 0.01 {
-            trailAlpha *= exp(-16.5 * dt)
+            trailAlpha *= exp(-22.0 * dt)
             let catchup = 1.0 - exp(-22.0 * dt)
             previousRect.origin.x += (currentRect.origin.x - previousRect.origin.x) * catchup
             previousRect.origin.y += (currentRect.origin.y - previousRect.origin.y) * catchup
@@ -3508,7 +3312,7 @@ final class CursorEffectsOverlayView: NSView {
             let p = max(0, min(1, sw.age / sw.maxAge))
             let eased = 1.0 - pow(1.0 - p, 3.0)
             let curW = sw.width * (0.25 + 0.75 * eased)
-            let alpha = (1.0 - p) * (1.0 - p) * 0.24
+            let alpha = (1.0 - p) * (1.0 - p) * 0.85
             let rect = CGRect(x: sw.origin.x, y: sw.origin.y, width: curW, height: sw.height)
             guard let grad = CGGradient(
                 colorsSpace: Self.sharedColorSpace,
@@ -3542,30 +3346,26 @@ final class CursorEffectsOverlayView: NSView {
             drawKeystrokeFX(in: ctx)
         }
 
-        // 4. Cursor Jump Sonar Ping (double concentric ring)
-        if jumpPingEnabled {
-            for jp in jumpPings {
-                let p = max(0, min(1, jp.age / jp.maxAge))
-                let eased = 1.0 - pow(1.0 - p, 3.5)
-                let radius = 4.0 + (jp.maxRadius - 4.0) * eased
-                let alpha = (1.0 - p) * (1.0 - p) * 0.68
-
-                ctx.saveGState()
-                ctx.setStrokeColor(jp.color.withAlphaComponent(alpha).cgColor)
-                ctx.setLineWidth(max(0.8, 2.0 * (1.0 - p * 0.65)))
-                ctx.strokeEllipse(in: CGRect(x: jp.center.x - radius, y: jp.center.y - radius, width: radius * 2, height: radius * 2))
-
-                if p > 0.14 {
-                    let p2 = min(1, (p - 0.14) / 0.86)
-                    let eased2 = 1.0 - pow(1.0 - p2, 3.0)
-                    let r2 = 3.0 + (jp.maxRadius * 0.68 - 3.0) * eased2
-                    let a2 = (1.0 - p2) * (1.0 - p2) * 0.44
-                    ctx.setStrokeColor(NSColor.white.withAlphaComponent(a2).cgColor)
-                    ctx.setLineWidth(max(0.6, 1.3 * (1.0 - p2 * 0.5)))
-                    ctx.strokeEllipse(in: CGRect(x: jp.center.x - r2, y: jp.center.y - r2, width: r2 * 2, height: r2 * 2))
-                }
-                ctx.restoreGState()
+        // A single pair of brackets settles on the destination without obscuring code.
+        if jumpPingEnabled, let point = jumpPings.last {
+            let t = min(1, point.age / point.maxAge)
+            let radius = point.maxRadius * (0.48 + 0.52 * pow(1 - t, 3))
+            let h = point.maxRadius * 0.72
+            ctx.saveGState()
+            ctx.setStrokeColor(point.color.withAlphaComponent(0.85 * (1 - t)).cgColor)
+            ctx.setLineWidth(1.5)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            for sign: CGFloat in [-1, 1] {
+                let x = point.center.x + sign * radius
+                let y = point.center.y
+                ctx.move(to: CGPoint(x: x - sign * 3, y: y - h))
+                ctx.addLine(to: CGPoint(x: x, y: y - h))
+                ctx.addLine(to: CGPoint(x: x, y: y + h))
+                ctx.addLine(to: CGPoint(x: x - sign * 3, y: y + h))
             }
+            ctx.strokePath()
+            ctx.restoreGState()
         }
     }
 
@@ -3628,7 +3428,7 @@ final class CursorEffectsOverlayView: NSView {
             }
             path.closeSubpath()
 
-            let peakAlpha = min(0.58, max(trailAlpha, allRects.first?.lifeFrac ?? 0) * 0.56)
+            let peakAlpha = min(0.38, max(trailAlpha, allRects.first?.lifeFrac ?? 0) * 0.35)
             ctx.saveGState()
             ctx.addPath(path)
             ctx.clip()
@@ -3899,22 +3699,22 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
     let settings: MarsSettingsModel
     let triggerToken: Int
     let triggerKind: PreviewTriggerKind
-    let compact: Bool
 
     enum PreviewTriggerKind {
         case typeStep
+        case move
         case longJump
         case newlineSweep
     }
 
     func makeNSView(context: Context) -> PreviewCanvasView {
         let v = PreviewCanvasView()
-        v.apply(theme: theme, settings: settings, compact: compact)
+        v.apply(theme: theme, settings: settings)
         return v
     }
 
     func updateNSView(_ nsView: PreviewCanvasView, context: Context) {
-        nsView.apply(theme: theme, settings: settings, compact: compact)
+        nsView.apply(theme: theme, settings: settings)
         if context.coordinator.lastToken != triggerToken {
             context.coordinator.lastToken = triggerToken
             nsView.triggerDemo(triggerKind)
@@ -3934,16 +3734,16 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
         private let overlay = CursorEffectsOverlayView()
         private var currentTheme: MarsTheme = MarsTheme.builtIn[0]
         private var currentSettings: MarsSettingsModel = MarsSettingsModel()
-        private var isCompact: Bool = false
         private var sampleAttrString = NSAttributedString()
         private var charWidth: CGFloat = 8
         private var lineHeight: CGFloat = 18
         private var caretColumn: Int = 14
         private var caretRow: Int = 0
         private var didInitCaret = false
+        private var typingDemo: Task<Void, Never>?
 
         private let sampleLines = [
-            "main: addi $t0, $zero, 42  # click!",
+            "main: addi $t0, $zero, 42",
             "      sw   $t0, 0($sp)"
         ]
 
@@ -3965,6 +3765,7 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
             if newWindow == nil {
+                typingDemo?.cancel()
                 overlay.suspendAllAnimations()
             }
         }
@@ -3978,18 +3779,17 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
             }
         }
 
-        func apply(theme: MarsTheme, settings: MarsSettingsModel, compact: Bool) {
+        func apply(theme: MarsTheme, settings: MarsSettingsModel) {
             currentTheme = theme
             currentSettings = settings
-            isCompact = compact
 
-            let fontSize: CGFloat = compact ? 11.5 : 12.5
+            let fontSize: CGFloat = 12.5
             let font = MarsFonts.nsMonoFont(family: settings.editorFontFamily, size: fontSize)
             let boldFont = MarsFonts.nsMonoFont(family: settings.editorFontFamily, size: fontSize, weight: .semibold)
             charWidth = max(6.8, font.advancement(forGlyph: font.glyph(withName: "M")).width)
             lineHeight = ceil((font.ascender - font.descender) * 1.38)
 
-            let joined = compact ? sampleLines[0] : sampleLines.joined(separator: "\n")
+            let joined = sampleLines.joined(separator: "\n")
             let storage = NSTextStorage(string: joined, attributes: [
                 .font: font,
                 .foregroundColor: theme.textNSColor
@@ -4009,8 +3809,6 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
                 numberColor: theme.numberNSColor
             )
             sampleAttrString = storage
-
-            if compact { caretRow = 0 }
 
             overlay.cursorStyle = settings.cursorStyle
             overlay.blinkMode = settings.cursorBlinkMode
@@ -4040,7 +3838,7 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
         }
 
         private func updateAdaptiveColor() {
-            guard currentSettings.syntaxAdaptiveCaretEnabled, sampleAttrString.length > 0 else {
+            guard currentSettings.typingEffectsEnabled, currentSettings.syntaxAdaptiveCaretEnabled, sampleAttrString.length > 0 else {
                 overlay.accentColor = currentTheme.caretNSColor
                 return
             }
@@ -4055,15 +3853,16 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
         }
 
         private func utf16Offset(row: Int, col: Int) -> Int {
-            if row == 0 || isCompact { return min(col, sampleLines[0].count) }
+            if row == 0 { return min(col, sampleLines[0].count) }
             return sampleLines[0].count + 1 + min(col, sampleLines[1].count)
+        }
+
+        private var topY: CGFloat {
+            max(4, (bounds.height - CGFloat(sampleLines.count) * lineHeight) * 0.5)
         }
 
         private func rectFor(row: Int, col: Int) -> CGRect {
             let padX: CGFloat = 12
-            let totalLines = isCompact ? 1 : 2
-            let totalH = CGFloat(totalLines) * lineHeight
-            let topY = max(4, (bounds.height - totalH) * 0.5)
             let maxCol = (row == 0 ? sampleLines[0] : sampleLines[1]).count
             let clampedCol = max(0, min(col, maxCol))
             return CGRect(
@@ -4075,69 +3874,59 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
         }
 
         func triggerDemo(_ kind: PreviewTriggerKind) {
+            typingDemo?.cancel()
             switch kind {
             case .typeStep:
-                let lineLen = (caretRow == 0 ? sampleLines[0] : sampleLines[1]).count
-                caretColumn = (caretColumn + 3) % max(4, lineLen)
-                updateAdaptiveColor()
-                let r = rectFor(row: caretRow, col: caretColumn)
-                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
-                overlay.spawnKeystrokeFX(at: r, kind: .insert)
-            case .longJump:
-                if !isCompact {
-                    caretRow = (caretRow == 0) ? 1 : 0
+                typingDemo = Task { @MainActor [weak self] in
+                    for column in 9...14 {
+                        guard !Task.isCancelled, let self, self.window != nil else { return }
+                        self.moveCaret(row: 0, column: column, effect: .insert)
+                        try? await Task.sleep(for: .milliseconds(86))
+                    }
                 }
-                caretColumn = caretColumn < 14 ? 25 : 6
-                updateAdaptiveColor()
-                let r = rectFor(row: caretRow, col: caretColumn)
-                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
-                overlay.spawnJumpPing(at: r)
+            case .move:
+                moveCaret(row: caretRow, column: caretColumn > 12 ? 6 : 20)
+            case .longJump:
+                let row = 1 - caretRow
+                moveCaret(row: row, column: caretColumn < 14 ? 20 : 6, jump: true)
             case .newlineSweep:
-                caretRow = isCompact ? 0 : 1
-                caretColumn = 6
-                updateAdaptiveColor()
-                let r = rectFor(row: caretRow, col: caretColumn)
-                overlay.updateTargetRect(r, immediate: false, allowAutoPing: false)
-                overlay.spawnKeystrokeFX(at: r, kind: .newline)
+                moveCaret(row: 1, column: 6, effect: .newline)
             }
+        }
+
+        private func moveCaret(row: Int, column: Int, effect: CursorEffectsOverlayView.KeystrokeKind? = nil,
+                               jump: Bool = false) {
+            caretRow = row
+            caretColumn = column
+            updateAdaptiveColor()
+            let rect = rectFor(row: row, col: column)
+            overlay.updateTargetRect(rect, immediate: jump || effect == .newline, allowAutoPing: false)
+            if jump { overlay.spawnJumpPing(at: rect) }
+            if let effect { overlay.spawnKeystrokeFX(at: rect, kind: effect) }
             needsDisplay = true
         }
 
         override func mouseDown(with event: NSEvent) {
+            typingDemo?.cancel()
             let pt = convert(event.locationInWindow, from: nil)
-            let totalLines = isCompact ? 1 : 2
-            let totalH = CGFloat(totalLines) * lineHeight
-            let topY = max(4, (bounds.height - totalH) * 0.5)
-            let newRow = isCompact ? 0 : max(0, min(1, Int((pt.y - topY) / max(1, lineHeight))))
+            let newRow = max(0, min(1, Int((pt.y - topY) / max(1, lineHeight))))
             let maxCol = (newRow == 0 ? sampleLines[0] : sampleLines[1]).count
             let newCol = max(0, min(maxCol, Int(((pt.x - 12) / max(1, charWidth)).rounded())))
             let prevRect = rectFor(row: caretRow, col: caretColumn)
-            caretRow = newRow
-            caretColumn = newCol
-            updateAdaptiveColor()
-            let nextRect = rectFor(row: caretRow, col: caretColumn)
-            let dist = hypot(nextRect.midX - prevRect.midX, nextRect.midY - prevRect.midY)
-            overlay.updateTargetRect(nextRect, immediate: false, allowAutoPing: false)
-            if dist > 64 {
-                overlay.spawnJumpPing(at: nextRect)
-            } else {
-                overlay.spawnKeystrokeFX(at: nextRect, kind: .insert)
-            }
-            needsDisplay = true
+            let nextRect = rectFor(row: newRow, col: newCol)
+            let jump = hypot(nextRect.midX - prevRect.midX, nextRect.midY - prevRect.midY) > 110
+            moveCaret(row: newRow, column: newCol, effect: jump ? nil : .insert, jump: jump)
         }
 
         override func draw(_ dirtyRect: NSRect) {
             currentTheme.canvasNSColor.setFill()
             bounds.fill()
 
-            let totalLines = isCompact ? 1 : 2
-            let totalH = CGFloat(totalLines) * lineHeight
-            let topY = max(4, (bounds.height - totalH) * 0.5)
 
             // Active line highlight & left accent glow bar
             let activeBand = CGRect(x: 0, y: topY + CGFloat(caretRow) * lineHeight, width: bounds.width, height: lineHeight)
             let glowOn = currentSettings.typingEffectsEnabled && currentSettings.activeLineGlowEnabled
-            currentTheme.accentNSColor.withAlphaComponent(glowOn ? 0.12 : 0.06).setFill()
+            currentTheme.accentNSColor.withAlphaComponent(glowOn ? 0.075 : 0.045).setFill()
             activeBand.fill()
             if glowOn {
                 currentTheme.accentNSColor.withAlphaComponent(0.82).setFill()
@@ -4145,9 +3934,8 @@ struct CursorFXInteractivePreview: NSViewRepresentable {
             }
 
             // Draw syntax-colored lines
-            let lines = isCompact ? [sampleLines[0]] : sampleLines
             var cursor = 0
-            for (idx, line) in lines.enumerated() {
+            for (idx, line) in sampleLines.enumerated() {
                 let len = (line as NSString).length
                 if cursor + len <= sampleAttrString.length {
                     let sub = sampleAttrString.attributedSubstring(from: NSRange(location: cursor, length: len))
@@ -4194,7 +3982,7 @@ final class MipsNSTextView: NSTextView {
     private var usesCustomCursorOverlay: Bool {
         activeSettings.typingEffectsEnabled
             || activeSettings.cursorStyle != .bar
-            || activeSettings.cursorBlinkMode == .solid
+            || activeSettings.cursorBlinkMode != .classicBlink
     }
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
@@ -4968,7 +4756,7 @@ final class MipsNSTextView: NSTextView {
         if usesCustomCursorOverlay {
             updateAdaptiveCaretColor()
             let cell = computeCaretCellRect()
-            cursorOverlay.updateTargetRect(cell, immediate: false, allowAutoPing: false)
+            cursorOverlay.updateTargetRect(cell, immediate: isNewline, allowAutoPing: false)
             cursorOverlay.spawnKeystrokeFX(at: cell, kind: isNewline ? .newline : .insert)
         }
     }
@@ -5359,7 +5147,7 @@ final class MipsNSTextView: NSTextView {
         pruneAndSubtractClearedRects(drawnRects)
         let highlightRect = highlightCurrentLine ? computeCurrentLineHighlightRect(ensureLayout: false) : .null
         if !highlightRect.isNull && highlightRect.intersects(clippedRect) {
-            let alpha: CGFloat = activeLineGlowEnabled ? 0.12 : 0.06
+            let alpha: CGFloat = activeLineGlowEnabled ? 0.075 : 0.045
             activeTheme.accentNSColor.withAlphaComponent(alpha).setFill()
             highlightRect.fill()
 
@@ -5576,7 +5364,7 @@ final class LineNumberRulerView: NSRulerView {
         let digitsWidth = ceil(sample.size(withAttributes: [.font: numFont]).width)
 
         // Compact left diagnostic/breakpoint margin (11pt) + measured digits + crisp right padding (6pt) + 1pt hairline
-        let desired = max(34, 11.0 + digitsWidth + 6.0 + 1.0)
+        let desired = max(42, 11.0 + digitsWidth + 6.0 + 1.0)
         if abs(ruleThickness - desired) > 0.5 {
             ruleThickness = desired
         }

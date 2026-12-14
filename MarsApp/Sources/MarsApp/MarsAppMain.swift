@@ -162,7 +162,6 @@ final class MarsAppDelegate: NSObject, NSApplicationDelegate {
     private func installClassicFunctionKeyMonitor() {
         guard functionKeyMonitor == nil else { return }
         functionKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            // Ignore when modifier keys are held
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             guard mods.isEmpty else { return event }
             guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first?.value else {
@@ -183,35 +182,19 @@ final class MarsAppDelegate: NSObject, NSApplicationDelegate {
                     MarsWindowRegistry.shared.openHelpWindowAction?()
                     return true
                 case NSF3FunctionKey:
-                    guard ws.backendReady, ws.activeDocument != nil, !ws.executionState.running, !ws.isSimulatorCommandInFlight else {
-                        return false
-                    }
-                    Task { await ws.assembleActiveDocument() }
-                    return true
+                    return ws.perform(.assemble)
                 case NSF5FunctionKey:
-                    guard ws.canRunOrStep else { return false }
-                    Task { await ws.runProgram() }
-                    return true
+                    return ws.perform(.run)
                 case NSF7FunctionKey:
-                    guard ws.canRunOrStep else { return false }
-                    Task { await ws.stepForward() }
-                    return true
+                    return ws.perform(.step)
                 case NSF8FunctionKey:
-                    guard ws.executionState.assembled, !ws.executionState.running, ws.executionState.canBackstep, !ws.isSimulatorCommandInFlight else {
-                        return false
-                    }
-                    Task { await ws.stepBackward() }
-                    return true
+                    return ws.perform(.backstep)
                 case NSF9FunctionKey:
                     guard ws.executionState.running else { return false }
                     Task { await ws.pauseExecution() }
                     return true
                 case NSF12FunctionKey:
-                    guard ws.executionState.assembled, !ws.executionState.running, !ws.isSimulatorCommandInFlight else {
-                        return false
-                    }
-                    Task { await ws.resetSimulator() }
-                    return true
+                    return ws.perform(.reset)
                 default:
                     return false
                 }
@@ -547,30 +530,30 @@ struct MarsMacApp: App {
             // MARK: Run Menu (Deduplicated — Classic F3/F5/F7/F8/F9/F11/F12 handled via local key monitor!)
             CommandMenu("Run") {
                 Button("Assemble") {
-                    Task { await workspace.assembleActiveDocument() }
+                    workspace.perform(.assemble)
                 }
                 .keyboardShortcut("b", modifiers: .command)
-                .disabled(!workspace.backendReady || workspace.activeDocument == nil || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+                .disabled(!workspace.canPerform(.assemble))
 
                 Divider()
 
                 Button("Go") {
-                    Task { await workspace.runProgram() }
+                    workspace.perform(.run)
                 }
                 .keyboardShortcut("r", modifiers: .command)
-                .disabled(!workspace.canRunOrStep)
+                .disabled(!workspace.canPerform(.run))
 
                 Button("Step") {
-                    Task { await workspace.stepForward() }
+                    workspace.perform(.step)
                 }
                 .keyboardShortcut("'", modifiers: .command)
-                .disabled(!workspace.canRunOrStep)
+                .disabled(!workspace.canPerform(.step))
 
                 Button("Backstep") {
-                    Task { await workspace.stepBackward() }
+                    workspace.perform(.backstep)
                 }
                 .keyboardShortcut("'", modifiers: [.command, .shift])
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running || !workspace.executionState.canBackstep || workspace.isSimulatorCommandInFlight)
+                .disabled(!workspace.canPerform(.backstep))
 
                 Button("Pause") {
                     Task { await workspace.pauseExecution() }
@@ -585,10 +568,10 @@ struct MarsMacApp: App {
                 .disabled(!workspace.hasPendingStop)
 
                 Button("Reset") {
-                    Task { await workspace.resetSimulator() }
+                    workspace.perform(.reset)
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(!workspace.executionState.assembled || workspace.executionState.running || workspace.isSimulatorCommandInFlight)
+                .disabled(!workspace.canPerform(.reset))
 
                 Divider()
 
@@ -816,10 +799,11 @@ struct MarsMacApp: App {
             // Also capture the first-launch Interactive Onboarding Tutorial!
             workspace.startOnboardingTour()
             await snapWindow(mainWin, name: "onboarding_welcome")
-            workspace.onboardingStep = 2
-            await snapWindow(mainWin, name: "onboarding_toolbar_step")
-            workspace.onboardingStep = 3
-            await snapWindow(mainWin, name: "onboarding_customize_step")
+            workspace.perform(.assemble)
+            workspace.perform(.step)
+            await snapWindow(mainWin, name: "onboarding_execute")
+            workspace.perform(.run)
+            await snapWindow(mainWin, name: "onboarding_output")
             workspace.completeOnboarding()
 
             for d in workspace.documents { d.isDirty = false }

@@ -18,10 +18,10 @@ MARS for macOS combines 100% compatibility with the official **MARS 4.5** MIPS e
     - Missing syscall setup before `syscall`
   - **Original MARS**: Classic MARS opcode and directive popup suggestions with zero diagnostic squiggles.
 - **Native MIPS Editor**:
-  - Multi-tab editing with hover-reveal close controls, error badges, active tab indicators, and a project folder sidebar browser
-  - Debounced **Auto-Save** toggle (toolbar/tab-bar pill, `File → Auto-Save`, or Settings)
+  - Multi-tab editing with hover-reveal close controls, error badges, active tab indicators, and a collapsible project sidebar. Open a project folder (`⇧⌘O`) to reveal it, or click the sidebar button next to Edit.
+  - Debounced **Auto-Save** toggle (editor status bar, `File → Auto-Save`, or Settings)
   - Live MIPS syntax highlighting, same-symbol occurrence highlighting (`$reg`, labels, opcodes — ignoring comments & strings), pixel-aligned line numbers, hover-revealed breakpoint ghosts, live active-PC gutter arrow, and diagnostic gutter
-  - Interactive status bar: click diagnostic counts to open the live Problems popover, click `PC` to jump in Execute view, click run speed when throttled, click tab size or memory map to open Settings, or click `Ln/Col` (with live selection count) for Go to Line (`⌘L`)
+  - Interactive status bar: click diagnostic counts to open the live Problems popover, click `PC` to jump in Execute view, click run speed in Execute, click tab size or memory map to open Settings when space permits, or click `Ln/Col` (with live selection count) for Go to Line (`⌘L`)
   - 1-click **Format** button (`Edit → Format Code` / `⇧⌘F`, or editor right-click menu) to align `.data` columns, `.eqv` constants, instruction opcodes, inline comments, indentation, and logical blank-line spacing without changing actual code (full `⌘Z` undo)
   - Auto-indent, Find & Replace (`⌘F` / `⌘G` / `⇧⌘G`), Go to Line (`⌘L`), starter templates (`⇧⌘N`), and Print (`⌘P`)
 
@@ -35,7 +35,7 @@ Switch anytime from the toolbar theme popover, `View → Dark Theme`, or Setting
 
 | Theme | Palette |
 | --- | --- |
-| **Martian Obsidian** | Signature dark volcanic slate with luminous ember accents |
+| **Martian Obsidian** | Graphite with warm ember accents |
 | **Midnight Glass** | Refined Apple dark graphite with electric sapphire highlights |
 | **Cyberpunk Neon** | Deep midnight indigo with synth magenta & neon cyan |
 | **Tokyo Night** | Twilight indigo with calm periwinkle & peach tones |
@@ -43,23 +43,18 @@ Switch anytime from the toolbar theme popover, `View → Dark Theme`, or Setting
 | **Solar Ember** | Warm espresso dark with ochre gold & terracotta accents |
 | **Emerald Terminal** | Modern RISC workstation dark with luminous phosphor jade |
 
-### Liquid Glass Depth & Visual Typing / Cursor Effects (Toggleable)
+### Appearance and cursor effects
 
-Customize in the toolbar **Appearance & FX** popover (with a live interactive preview), `View` menu, or **Settings → Display & FX** (`⌘,`) with **0% idle CPU**:
+Open **Appearance & FX → Cursor & FX** in the toolbar or **Settings → Display & FX** (`⌘,`). Click in the preview or try **Type**, **Move**, **Jump**, and **Return**.
 
-- **3 Liquid Glass Material Depths**: *Crystal*, *Balanced* (default), *Frosted* — automatically adapting to macOS Reduce Transparency and Increase Contrast
-- **5 Cursor Shapes**: *Sleek Bar*, *Bold Pill*, *Terminal Block*, *Hollow Frame*, *Underline Beam*
-- **3 Blink Styles**: *Smooth Breathe* (GPU Core Animation), *Classic Blink*, *Solid (No Blink)*
-- **4 Motion Trail Styles**: *Luminous Comet* (tapered gradient ribbon), *Elastic Ribbon* (corner-lagging smear), *Ghost Echoes*, *Plasma Beam* — plus subtle kinetic velocity stretch
-- **4 Keystroke Particle FX**: *Ember Sparks*, *Halo Ripple*, *Syntax Prisms*, *Bit Burst (0/1)* — plus differentiated delete implosion sparks, newline sweep flash, and autocomplete bursts
-- **Caret Glow Halo**: *Off*, *Subtle*, *Balanced*, *Vivid* (with inner specular core highlight)
-- **Cursor Jump Sonar Ping**: Double concentric ring pulse on long jumps, `⌘L` Go to Line, and error navigation
-- **Syntax-Reactive Caret Tint**: Optionally adapts caret color and particles to the token under the cursor (opcode, `$register`, label, directive, string, number, comment)
-- **Active Line Glow**: Subtle accent line highlight and left indicator bar
+- **Classic** uses a blinking cursor with effects off. **Smooth** adds a short glide, a fading trail and small sparks. **Vivid** uses an elastic trail and syntax colors.
+- Choose a bar, pill, block, frame or underline independently of the preset. The cursor can breathe, blink or stay solid.
+- Open **Customize effects** to adjust the glow, movement, trail, keystrokes, active line and syntax colors. A brief marker shows where long jumps land. Returns and long jumps skip the glide across the text.
+- macOS Reduce Motion suppresses animated effects. The Crystal, Balanced and Frosted glass styles also respect Reduce Transparency and Increase Contrast.
 
 ### Global UI Scale & Fonts
 
-- **UI Scale (85%–150%)**: Adjust from the toolbar `%` button or `⌘+` / `⌘-` / `⌘0` to scale the sidebar, editor, execute tables, registers, console, tools, and dialogs cleanly without layout breakage.
+- **UI Scale (85%–150%)**: Adjust from the toolbar **Scale and Font** button or `⌘+` / `⌘-` / `⌘0` to scale the sidebar, editor, execute tables, registers, console, tools, and dialogs cleanly without layout breakage.
 - **Monospace Font Picker**: Supports SF Mono plus any installed macOS fixed-pitch font (JetBrains Mono, Fira Code, Cascadia Code, Iosevka, Hack, Menlo, etc.).
 
 ---
@@ -76,7 +71,7 @@ Customize in the toolbar **Appearance & FX** popover (with a live interactive pr
   - Previous/next paging, jump-to-address, inline cell editing, and live auto-paging/highlighting on writes
 - **Labels (Symbol Table)**: Optional toggleable pane with sorting, filtering, and click-to-jump.
 - **Registers Inspector** (native Liquid Glass trailing `.inspector` panel, `⌥⌘I`):
-  - **General Purpose**: `$zero`–`$ra`, `pc`, `hi`, `lo` with ABI group dividers and quick **All / Changed / Non-Zero** filter chips
+  - **General Purpose**: `$zero`–`$ra`, `pc`, `hi`, `lo` with ABI group dividers and quick **All / Changed / Non-Zero** filter menu next to the search field
   - **Coprocessor 1 (FPU)**: `$f0`–`$f31` float & double pairs + 8 editable Condition Flags
   - **Coprocessor 0**: `vaddr`, `status`, `cause`, `epc`
   - Instant `HEX`/`DEC` toggle, changed-register highlighting, and inline editing with live multi-format Hex/Dec/32-bit Binary preview
@@ -118,7 +113,8 @@ Dynamically discovers and launches classic Java `MarsTool` extensions (**MIPS X-
 ### Built-in Help & Interactive Tour
 
 - **MARS & MIPS Reference** (`⌘?` or `F1`): Searchable tables for Basic Instructions (155), Extended/Pseudo Instructions (388), Directives (20), Operand Key, plus all official MARS HTML guides (Syscalls, Macros, Exceptions, IDE, Debugging, Limits, History, Bug Reporting, Acknowledgements, License).
-- **Interactive First-Launch Quick Tour**: Walks through the toolbar, sidebar, Execute debugger, Registers Inspector, and Hardware Tools on first launch. Replay anytime via `Help → Welcome & Quick Tour` (`⌥⌘?`).
+- **Quick Tour** walks through a short example on first launch. Choose a number, use **Assemble** (`F3` or `⌘B`), then **Run** (`F5` or `⌘R`) and read the result in **Run I/O**. Use Step (`F7`) and Backstep (`F8`) to inspect register changes. Assembly errors appear in **MARS Messages**.
+- During the tour the toolbar and shortcuts control a practice preview. **Open Example** puts the program in a new tab for editing and execution. Replay the tour from **Help → Welcome & Quick Tour** (`⌥⌘?`).
 
 ---
 

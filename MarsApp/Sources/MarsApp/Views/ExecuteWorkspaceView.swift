@@ -56,7 +56,7 @@ public struct ExecuteWorkspaceView: View {
                 VStack(spacing: 6) {
                     Text("Program Not Assembled")
                         .font(workspace.uiFont(18, weight: .semibold))
-                    Text("Assemble your MIPS program to inspect the Text Segment disassembly, Data Segment memory grid, symbols, and live register stepping.")
+                    Text("Assemble your program to step through instructions and inspect registers and memory.")
                         .font(workspace.uiFont(12.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -80,19 +80,9 @@ public struct ExecuteWorkspaceView: View {
                         .buttonStyle(.glass)
                     }
                 }
-
-                HStack(spacing: 14) {
-                    Text("⌘B / F3 Assemble")
-                    Text("•")
-                    Text("⌘1 Editor")
-                }
-                .font(workspace.monoFont(10.5))
-                .foregroundStyle(theme.mutedTextColor.opacity(0.85))
             }
             .padding(.horizontal, 32)
             .padding(.vertical, 28)
-            .marsFloatingGlass(theme: theme, style: glassStyle, cornerRadius: 20, shadowRadius: 24, shadowY: 10)
-            .padding(24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -110,6 +100,7 @@ private struct TextSegmentPaneView: View {
     private var s: CGFloat { workspace.uiScale }
 
     var body: some View {
+        let compact = headerWidth < (workspace.settings.programArguments ? 740 : 540) * s
         let minTableWidth = (36 + 96 + 94 + 195 + 205 + 64) * s
         VStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -118,13 +109,12 @@ private struct TextSegmentPaneView: View {
                         .font(workspace.uiFont(12.5, weight: .semibold))
                         .fixedSize()
 
-                    Text("\(workspace.textSegment.count) inst")
-                        .font(workspace.uiFont(11))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.08), in: Capsule())
-                        .fixedSize()
+                    if !compact {
+                        Text("\(workspace.textSegment.count) instructions")
+                            .font(workspace.uiFont(11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
 
                     if workspace.executionState.inDelaySlot {
                         Label("Delay Slot", systemImage: "clock.arrow.circlepath")
@@ -159,57 +149,20 @@ private struct TextSegmentPaneView: View {
                     Spacer(minLength: 10)
 
                     if workspace.settings.programArguments {
-                        HStack(spacing: 5) {
-                            Text("Args:")
-                                .font(workspace.uiFont(11.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                            TextField("Program arguments ($a0/$a1)", text: $workspace.programArgumentsText)
-                                .textFieldStyle(.roundedBorder)
-                                .controlSize(.small)
-                                .frame(width: 175 * s)
-                        }
+                        TextField(compact ? "Arguments" : "Program arguments ($a0/$a1)", text: $workspace.programArgumentsText)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.small)
+                            .frame(width: (compact ? 100 : 185) * s)
+                            .help("Program arguments ($a0/$a1)")
                     }
 
-                    Button {
-                        workspace.scrollToTextAddress(workspace.executionState.pc)
-                    } label: {
-                        Label("Jump to PC", systemImage: "scope")
-                            .font(workspace.uiFont(11))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("Scroll to current Program Counter (\(MarsFormat.hex32(workspace.executionState.pc)))")
-
-                    Button {
-                        workspace.settings.labelWindowVisibility.toggle()
-                        workspace.syncBackendSettings()
-                    } label: {
-                        Label("Labels", systemImage: workspace.settings.labelWindowVisibility ? "tag.fill" : "tag")
-                            .font(workspace.uiFont(11))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(workspace.settings.labelWindowVisibility ? theme.accentColor : .secondary)
-                    .help("Show or hide the Labels symbol table pane")
-
-                    Button {
-                        workspace.toggleAllBreakpointsEnabled()
-                    } label: {
-                        Label(
-                            workspace.breakpointsEnabled ? "Bkpts On" : "Bkpts Muted",
-                            systemImage: workspace.breakpointsEnabled ? "record.circle.fill" : "record.circle"
-                        )
-                        .font(workspace.uiFont(11))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(workspace.breakpointsEnabled ? .red : .secondary)
-                    .disabled(workspace.executionState.running)
-                    .help("Enable or mute all breakpoints without clearing")
+                    textActions
+                        .labelStyle(MarsActionLabelStyle(compact: compact))
+                        .buttonStyle(.borderless)
+                        .tint(theme.mutedTextColor)
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(minWidth: max(320, headerWidth))
+                .frame(minWidth: max(320, headerWidth), minHeight: 36 * s)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
             .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
@@ -273,6 +226,44 @@ private struct TextSegmentPaneView: View {
                 }
             }
             .background(theme.canvasColor)
+        }
+    }
+
+    private var textActions: some View {
+        HStack(spacing: 12) {
+            Button {
+                workspace.scrollToTextAddress(workspace.executionState.pc)
+            } label: {
+                Label("Jump to PC", systemImage: "scope")
+                    .font(workspace.uiFont(11))
+            }
+            .controlSize(.small)
+            .help("Scroll to current Program Counter (\(MarsFormat.hex32(workspace.executionState.pc)))")
+
+            Button {
+                workspace.settings.labelWindowVisibility.toggle()
+                workspace.syncBackendSettings()
+            } label: {
+                Label("Labels", systemImage: workspace.settings.labelWindowVisibility ? "tag.fill" : "tag")
+                    .font(workspace.uiFont(11))
+            }
+            .controlSize(.small)
+            .tint(workspace.settings.labelWindowVisibility ? theme.accentColor : theme.mutedTextColor)
+            .help("Show or hide the Labels symbol table pane")
+
+            Button {
+                workspace.toggleAllBreakpointsEnabled()
+            } label: {
+                Label(
+                    workspace.breakpointsEnabled ? "Breakpoints" : "Muted",
+                    systemImage: workspace.breakpointsEnabled ? "record.circle.fill" : "record.circle"
+                )
+                .font(workspace.uiFont(11))
+            }
+            .controlSize(.small)
+            .tint(workspace.breakpointsEnabled ? theme.mutedTextColor : Color.orange)
+            .disabled(workspace.executionState.running)
+            .help("Enable or mute all breakpoints without clearing")
         }
     }
 
@@ -802,6 +793,7 @@ private struct DataSegmentPaneView: View {
     private var s: CGFloat { workspace.uiScale }
 
     var body: some View {
+        let compact = headerWidth < 840 * s
         let cellColW: CGFloat = workspace.dataSegmentAscii ? 98 : 86
         let minGridWidth = (100 + 8 * cellColW + 32) * s
 
@@ -817,6 +809,7 @@ private struct DataSegmentPaneView: View {
                             workspace.pageDataSegment(deltaRows: -8)
                         } label: {
                             Image(systemName: "chevron.left")
+                                .frame(width: 22, height: 22)
                         }
                         .help("Previous 256 bytes")
                         .accessibilityLabel("Previous 256 bytes")
@@ -834,11 +827,13 @@ private struct DataSegmentPaneView: View {
                             workspace.pageDataSegment(deltaRows: 8)
                         } label: {
                             Image(systemName: "chevron.right")
+                                .frame(width: 22, height: 22)
                         }
                         .help("Next 256 bytes")
                         .accessibilityLabel("Next 256 bytes")
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderless)
+                    .tint(theme.mutedTextColor)
                     .controlSize(.small)
 
                     Picker("Segment", selection: Binding(
@@ -856,14 +851,16 @@ private struct DataSegmentPaneView: View {
                     }
                     .labelsHidden()
                     .controlSize(.small)
-                    .frame(width: 210 * s)
+                    .frame(width: (compact ? 158 : 195) * s)
+                    .tint(Color.primary)
 
                     HStack(spacing: 5) {
-                        TextField("Go to addr, $sp, label…", text: $customJumpAddress)
+                        TextField("Go to address…", text: $customJumpAddress)
                             .textFieldStyle(.roundedBorder)
                             .controlSize(.small)
                             .font(workspace.monoFont(11.5))
-                            .frame(width: 145 * s)
+                            .frame(width: (compact ? 105 : 152) * s)
+                            .help("Jump to an address, register or label")
                             .onChange(of: customJumpAddress) { _, _ in
                                 if jumpValidationError != nil {
                                     jumpValidationError = nil
@@ -884,30 +881,24 @@ private struct DataSegmentPaneView: View {
 
                     Spacer(minLength: 10)
 
-                    Toggle("Hex Addr", isOn: Binding(
-                        get: { workspace.settings.displayAddressesInHex },
-                        set: { workspace.settings.displayAddressesInHex = $0; workspace.syncBackendSettings() }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .fixedSize()
-
-                    Toggle("Hex Val", isOn: Binding(
-                        get: { workspace.settings.displayValuesInHex },
-                        set: { workspace.settings.displayValuesInHex = $0; workspace.syncBackendSettings() }
-                    ))
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                    .fixedSize()
-
-                    Toggle("ASCII", isOn: $workspace.dataSegmentAscii)
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
+                    if compact {
+                        Menu {
+                            displayOptions
+                        } label: {
+                            Label("Display", systemImage: "slider.horizontal.3")
+                        }
+                        .menuStyle(.borderlessButton)
                         .fixedSize()
+                        .help("Address, value and ASCII display options")
+                    } else {
+                        displayOptions
+                            .toggleStyle(.checkbox)
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .frame(minWidth: max(320, headerWidth))
+                .frame(minWidth: max(320, headerWidth), minHeight: 36 * s)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { headerWidth = $0 }
             .marsGlassBar(theme: theme, style: workspace.settings.glassStyle, topSpecular: false)
@@ -987,6 +978,21 @@ private struct DataSegmentPaneView: View {
                 .background(theme.canvasColor)
             }
         }
+    }
+
+    @ViewBuilder
+    private var displayOptions: some View {
+        Toggle("Hex Addr", isOn: Binding(
+            get: { workspace.settings.displayAddressesInHex },
+            set: { workspace.settings.displayAddressesInHex = $0; workspace.syncBackendSettings() }
+        ))
+
+        Toggle("Hex Val", isOn: Binding(
+            get: { workspace.settings.displayValuesInHex },
+            set: { workspace.settings.displayValuesInHex = $0; workspace.syncBackendSettings() }
+        ))
+
+        Toggle("ASCII", isOn: $workspace.dataSegmentAscii)
     }
 
     private func submitJumpTarget() {

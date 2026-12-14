@@ -39,7 +39,8 @@ public struct SidebarView: View {
         List {
             openFilesSection
             projectFolderSection
-            if workspace.executionState.assembled && !workspace.labels.isEmpty {
+            if workspace.executionState.assembled && !workspace.labels.isEmpty &&
+                (workspace.mode == .edit || !workspace.settings.labelWindowVisibility) {
                 symbolsSection
             }
             if !workspace.breakpoints.isEmpty {
@@ -154,17 +155,7 @@ public struct SidebarView: View {
             Group {
                 if isActive {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [theme.accentColor.opacity(0.24), theme.accentColor.opacity(0.13)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(theme.accentColor.opacity(0.36), lineWidth: 0.75)
-                        )
+                        .fill(theme.accentColor.opacity(0.14))
                 } else if isHovered {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.primary.opacity(0.06))
@@ -576,7 +567,11 @@ public struct SidebarView: View {
                     openWindow(id: "mars-tools")
                 } label: {
                     HStack(spacing: 6) {
-                        Label(tool.sidebarTitle, systemImage: tool.symbolName)
+                        Label {
+                            Text(tool.sidebarTitle)
+                        } icon: {
+                            Image(systemName: tool.symbolName).foregroundStyle(theme.mutedTextColor)
+                        }
                             .font(workspace.uiFont(12.5, weight: isConnected ? .medium : .regular))
                             .lineLimit(1)
                         Spacer(minLength: 4)

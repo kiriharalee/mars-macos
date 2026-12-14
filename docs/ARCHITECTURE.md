@@ -57,7 +57,7 @@ This document outlines the repository structure, how the native macOS UI communi
 ## Apple Silicon (`arm64`) Performance Engineering
 
 - **Lean `arm64` Release Binary**: Compiled strictly for Apple Silicon (`--arch arm64`) with `-O`, `-whole-module-optimization`, `-cross-module-optimization`, `-dead_strip`, and post-build `strip -x` (~2.5 MB native binary).
-- **120Hz ProMotion Cursor Overlay**: Custom `CADisplayLink` dirty-rect rendering for smooth gliding cursor and typing effects with **0% idle CPU** when not typing.
+- **Cursor overlay** uses a `CADisplayLink` for movement and short-lived effects. `MarsCursorMotion` calculates the path from the currently displayed cell and snaps to distant targets. The display link stops when the effects finish. Core Animation handles idle blinking.
 - **Incremental Syntax Highlighting**: Re-highlights edited lines incrementally instead of re-tokenizing the entire buffer on every keystroke.
 - **Off-Main-Thread Static Analysis**: Smart IDE diagnostics and Quick Fix computation run off the main actor so typing stays responsive on large assembly files.
 - **60Hz Run I/O Coalescing**: Coalesces rapid `syscall` console output bursts to 60Hz UI updates so tight output loops don't starve SwiftUI layout.

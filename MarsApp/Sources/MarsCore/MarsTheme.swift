@@ -160,18 +160,18 @@ public enum MarsCursorGlowIntensity: String, CaseIterable, Identifiable, Sendabl
     public var shadowRadius: CGFloat {
         switch self {
         case .off: return 0
-        case .subtle: return 3.0
-        case .balanced: return 5.5
-        case .vivid: return 9.0
+        case .subtle: return 2.0
+        case .balanced: return 4.0
+        case .vivid: return 8.0
         }
     }
 
     public var shadowAlpha: CGFloat {
         switch self {
         case .off: return 0
-        case .subtle: return 0.42
-        case .balanced: return 0.72
-        case .vivid: return 0.96
+        case .subtle: return 0.30
+        case .balanced: return 0.52
+        case .vivid: return 0.88
         }
     }
 
@@ -655,27 +655,27 @@ public struct MarsTheme: Identifiable, Hashable, Sendable, Codable {
         MarsTheme(
             id: "martian_obsidian",
             name: "Martian Obsidian",
-            tagline: "Signature dark volcanic slate with luminous ember accents",
-            accentHex: 0xFF5A36,
-            canvasHex: 0x110E13,
-            gutterHex: 0x0C0A0E,
-            surfaceHex: 0x161219,
-            elevatedHex: 0x1E1822,
-            caretHex: 0xFF6B47,
-            textHex: 0xF2ECEE,
-            commentHex: 0x78A088,
-            directiveHex: 0xD685FF,
-            opcodeHex: 0xFF7B54,
-            registerHex: 0xFFC56C,
-            labelHex: 0x5CE1E6,
-            stringHex: 0xFF8CA5,
-            numberHex: 0x99B6FF,
-            pcHighlightHex: 0xFF5A36,
-            regChangeHex: 0x3BD671,
-            dataChangeHex: 0x4EA1FF,
-            selectionHex: 0x4D2926,
+            tagline: "Graphite with warm ember accents",
+            accentHex: 0xFF805E,
+            canvasHex: 0x15171C,
+            gutterHex: 0x17191F,
+            surfaceHex: 0x1C1F26,
+            elevatedHex: 0x232730,
+            caretHex: 0xFF977A,
+            textHex: 0xE6EAF1,
+            commentHex: 0x93AC9B,
+            directiveHex: 0xC4A4F8,
+            opcodeHex: 0xFF9677,
+            registerHex: 0xF3C889,
+            labelHex: 0x79D4DC,
+            stringHex: 0xF3A6B7,
+            numberHex: 0x9BBDFF,
+            pcHighlightHex: 0xFF805E,
+            regChangeHex: 0x61D397,
+            dataChangeHex: 0x6DAAFF,
+            selectionHex: 0x543833,
             searchMatchHex: 0xF5C242,
-            mutedTextHex: 0xA89EA4
+            mutedTextHex: 0xA3ABBA
         ),
         MarsTheme(
             id: "midnight_glass",

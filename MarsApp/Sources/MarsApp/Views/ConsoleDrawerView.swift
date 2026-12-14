@@ -44,49 +44,18 @@ public struct ConsoleDrawerView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Header bar
-            HStack(spacing: 8) {
-                Picker("Console", selection: $workspace.activeConsoleTab) {
-                    ForEach(ConsoleTab.allCases) { tab in
-                        Text(tab.rawValue).tag(tab)
+            HStack(spacing: 0) {
+                ForEach(ConsoleTab.allCases) { tab in
+                    let unread = tab == .messages ? hasUnreadMessages : hasUnreadRunIO
+                    MarsPaneTab(
+                        title: tab.rawValue, workspace: workspace,
+                        selected: workspace.activeConsoleTab == tab,
+                        symbol: tab == .messages ? "text.alignleft" : "terminal",
+                        unread: unread
+                    ) {
+                        workspace.activeConsoleTab = tab
                     }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-
-                if hasUnreadRunIO {
-                    Button {
-                        workspace.activeConsoleTab = .runIO
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle().fill(theme.accentColor).frame(width: 6, height: 6)
-                            Text("New Output")
-                        }
-                        .font(workspace.uiFont(10.5, weight: .semibold))
-                        .foregroundStyle(theme.accentColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(theme.accentColor.opacity(0.15), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New stdout arrived in Run I/O — click to view")
-                } else if hasUnreadMessages {
-                    Button {
-                        workspace.activeConsoleTab = .messages
-                    } label: {
-                        HStack(spacing: 4) {
-                            Circle().fill(Color.orange).frame(width: 6, height: 6)
-                            Text("New Msg")
-                        }
-                        .font(workspace.uiFont(10.5, weight: .semibold))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.15), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .help("New assembler/simulator messages — click to view")
+                    .help(unread ? "New output in \(tab.rawValue)" : tab.rawValue)
                 }
 
                 if !workspace.errors.isEmpty {
@@ -130,8 +99,10 @@ public struct ConsoleDrawerView: View {
                     .font(workspace.uiFont(11.5))
                     .foregroundStyle(showCopiedFeedback ? .green : .primary)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+                .frame(width: 30)
                 .disabled(isActiveTabEmpty)
                 .help("Copy all output from the active console tab")
                 .accessibilityLabel("Copy console output")
@@ -146,13 +117,14 @@ public struct ConsoleDrawerView: View {
                     Label("Clear", systemImage: "trash")
                         .font(workspace.uiFont(11.5))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .tint(.secondary)
+                .frame(width: 30)
                 .help("Clear current console tab")
                 .accessibilityLabel("Clear console tab")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.trailing, 8)
             .marsGlassBar(theme: theme, style: glassStyle, topSpecular: false)
 
             Divider()
@@ -391,7 +363,7 @@ public struct ConsoleDrawerView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .systemBanner:
             Text(displayText)
-                .font(workspace.monoFont(baseFontSize - 0.5).italic())
+                .font(workspace.monoFont(baseFontSize))
                 .foregroundStyle(theme.mutedTextColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .info:

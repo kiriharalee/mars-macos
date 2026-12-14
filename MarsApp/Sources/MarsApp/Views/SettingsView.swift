@@ -21,9 +21,6 @@ public struct MarsSettingsView: View {
     @ViewState private var importJSONText: String = ""
     @ViewState private var importJSONError: String? = nil
     @ViewState private var copiedJSONFeedback: Bool = false
-    @ViewState private var fxPreviewTriggerToken: Int = 0
-    @ViewState private var fxPreviewTriggerKind: CursorFXInteractivePreview.PreviewTriggerKind = .typeStep
-
     private enum MetadataField: Hashable {
         case name
         case tagline
@@ -876,108 +873,9 @@ public struct MarsSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Cursor Style & Visual Typing Effects") {
-                Toggle("Enable visual typing & cursor effects (120Hz ProMotion, 0% idle CPU)", isOn: editorPrefBinding(\.typingEffectsEnabled))
-
-                // Interactive Live Cursor FX Playground
-                VStack(alignment: .leading, spacing: 8) {
-                    CursorFXInteractivePreview(
-                        theme: theme,
-                        settings: workspace.settings,
-                        triggerToken: fxPreviewTriggerToken,
-                        triggerKind: fxPreviewTriggerKind,
-                        compact: false
-                    )
-                    .frame(height: 62)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.9)
-                    )
-
-                    HStack(spacing: 8) {
-                        Text("Click anywhere on the preview lines to glide, or trigger:")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        GlassEffectContainer(spacing: 6) {
-                            HStack(spacing: 6) {
-                                Button("Type FX") {
-                                    fxPreviewTriggerKind = .typeStep
-                                    fxPreviewTriggerToken &+= 1
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-
-                                Button("Jump Ping") {
-                                    fxPreviewTriggerKind = .longJump
-                                    fxPreviewTriggerToken &+= 1
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-
-                                Button("Newline") {
-                                    fxPreviewTriggerKind = .newlineSweep
-                                    fxPreviewTriggerToken &+= 1
-                                }
-                                .buttonStyle(.glass)
-                                .controlSize(.small)
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 2)
-
-                Picker("Cursor Shape", selection: editorPrefBinding(\.cursorStyle)) {
-                    ForEach(MarsCursorStyle.allCases) { style in
-                        Text(style.shortLabel).tag(style)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Picker("Cursor Animation", selection: editorPrefBinding(\.cursorBlinkMode)) {
-                    ForEach(MarsCursorBlinkMode.allCases) { bm in
-                        Text(bm.displayName).tag(bm)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Picker("Caret Glow Halo", selection: editorPrefBinding(\.cursorGlowIntensity)) {
-                    ForEach(MarsCursorGlowIntensity.allCases) { glow in
-                        Text(glow.displayName).tag(glow)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!workspace.settings.typingEffectsEnabled)
-
-                Picker("Motion Trail Style", selection: editorPrefBinding(\.cursorTrailStyle)) {
-                    ForEach(MarsCursorTrailStyle.allCases) { trail in
-                        Label(trail.shortLabel, systemImage: trail.symbolName).tag(trail)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.smoothCursorEnabled || !workspace.settings.cursorTrailEnabled)
-
-                Picker("Keystroke Particle Style", selection: editorPrefBinding(\.keystrokeFXStyle)) {
-                    ForEach(MarsKeystrokeFXStyle.allCases) { fx in
-                        Label(fx.shortLabel, systemImage: fx.symbolName).tag(fx)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.keystrokeGlowEnabled)
-
-                Toggle("Smooth gliding cursor interpolation & velocity stretch", isOn: editorPrefBinding(\.smoothCursorEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled)
-                Toggle("Cursor motion trail during movement", isOn: editorPrefBinding(\.cursorTrailEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled || !workspace.settings.smoothCursorEnabled)
-                Toggle("Keystroke glow, particle burst, delete & newline sweep", isOn: editorPrefBinding(\.keystrokeGlowEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled)
-                Toggle("Active line accent glow bar", isOn: editorPrefBinding(\.activeLineGlowEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled)
-                Toggle("Sonar ping ring on long cursor jumps, Go to Line & Find", isOn: editorPrefBinding(\.cursorJumpPingEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled)
-                Toggle("Syntax-reactive caret tint (adapts to opcode, $reg, label & string)", isOn: editorPrefBinding(\.syntaxAdaptiveCaretEnabled))
-                    .disabled(!workspace.settings.typingEffectsEnabled)
+            Section("Cursor & Typing") {
+                CursorPreferencesView(workspace: workspace)
+                    .padding(.vertical, 6)
             }
         }
         .formStyle(.grouped)
@@ -1288,13 +1186,6 @@ public struct MarsSettingsView: View {
             set: { newValue in
                 workspace.settings[keyPath: keyPath] = newValue
                 workspace.saveEditorPreferences(rerunLiveAnalysis: rerunLiveAnalysis)
-                if keyPath == \MarsSettingsModel.cursorTrailStyle || keyPath == \MarsSettingsModel.cursorStyle {
-                    fxPreviewTriggerKind = .longJump
-                    fxPreviewTriggerToken &+= 1
-                } else if keyPath == \MarsSettingsModel.keystrokeFXStyle {
-                    fxPreviewTriggerKind = .typeStep
-                    fxPreviewTriggerToken &+= 1
-                }
             }
         )
     }

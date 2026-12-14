@@ -3,8 +3,80 @@ import AppKit
 
 // MARK: - Shared Liquid Glass Chrome Helpers (Accessibility & Theme Aware)
 
-/// Translucent theme-tinted bar background for pane headers, tab strips, and status bars.
-/// Falls back to an opaque theme surface when Reduce Transparency is enabled.
+/// Retain the action name for accessibility when a pane needs icon-only controls.
+struct MarsActionLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            Label(configuration).labelStyle(.iconOnly)
+        } else {
+            HStack(spacing: 5) {
+                configuration.icon
+                configuration.title
+            }
+        }
+    }
+}
+
+/// Common selection treatment for the document, register and console tab strips.
+struct MarsTabHighlight: ViewModifier {
+    let selected: Bool
+    let hovered: Bool
+    let accent: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(Rectangle())
+            .background(Color.primary.opacity(hovered ? 0.065 : selected ? 0.035 : 0))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(accent).frame(height: 2).opacity(selected ? 1 : 0)
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: hovered)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct MarsPaneTab: View {
+    let title: String
+    let workspace: MarsWorkspace
+    let selected: Bool
+    var symbol: String? = nil
+    var unread: Bool = false
+    var expand: Bool = false
+    let action: () -> Void
+    @ViewState private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .foregroundStyle(selected ? workspace.activeTheme.accentColor : .secondary)
+                }
+                Text(title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if unread {
+                    Circle().fill(workspace.activeTheme.accentColor).frame(width: 6, height: 6)
+                }
+            }
+            .font(.system(size: min(14, 12 * workspace.uiScale), weight: selected ? .semibold : .medium))
+            .foregroundStyle(selected || hovered ? Color.primary : workspace.activeTheme.mutedTextColor)
+            .padding(.horizontal, expand ? 3 : 12)
+            .frame(maxWidth: expand ? .infinity : nil)
+            .frame(height: 36 * workspace.uiScale)
+            .modifier(MarsTabHighlight(selected: selected, hovered: hovered, accent: workspace.activeTheme.accentColor))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+        .accessibilityValue(unread ? "Unread" : "")
+    }
+}
+
+/// A quiet, common surface for fixed pane headers. Floating controls retain native glass.
 struct MarsGlassBarModifier: ViewModifier {
     let theme: MarsTheme
     let glassStyle: MarsGlassStyle
@@ -17,67 +89,17 @@ struct MarsGlassBarModifier: ViewModifier {
     @Environment(\.colorSchemeContrast) private var contrast
 
     func body(content: Content) -> some View {
-        let rimOpacity = contrast == .increased
-            ? min(0.32, glassStyle.specularStrokeOpacity + 0.10)
-            : glassStyle.specularStrokeOpacity * 0.52
-
         content
             .background {
-                if reduceTransparency {
-                    ZStack {
-                        theme.surfaceColor
-                        if let accentTint, accentTintOpacity > 0 {
-                            accentTint.opacity(accentTintOpacity)
-                        }
-                    }
-                } else {
-                    ZStack {
-                        Rectangle().fill(.ultraThinMaterial)
-                        theme.surfaceColor.opacity(glassStyle.barTintOpacity)
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(glassStyle == .crystal ? 0.055 : 0.03),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        if let accentTint, accentTintOpacity > 0 {
-                            accentTint.opacity(accentTintOpacity)
-                        }
-                    }
-                }
+                if !reduceTransparency { Rectangle().fill(.ultraThinMaterial) }
+                theme.surfaceColor.opacity(reduceTransparency ? 1 : glassStyle.barTintOpacity)
+                if let accentTint { accentTint.opacity(accentTintOpacity) }
             }
             .overlay(alignment: .top) {
-                if topSpecular {
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(rimOpacity * 0.45),
-                            Color.white.opacity(rimOpacity),
-                            theme.accentColor.opacity(rimOpacity * 0.65),
-                            Color.white.opacity(rimOpacity * 0.45)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(height: 0.75)
-                    .allowsHitTesting(false)
-                }
+                if topSpecular { Divider().opacity(contrast == .increased ? 1 : 0.55) }
             }
             .overlay(alignment: .bottom) {
-                if bottomSpecular {
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(rimOpacity * 0.35),
-                            Color.white.opacity(rimOpacity * 0.85),
-                            Color.white.opacity(rimOpacity * 0.35)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(height: 0.75)
-                    .allowsHitTesting(false)
-                }
+                if bottomSpecular { Divider().opacity(contrast == .increased ? 1 : 0.55) }
             }
     }
 }

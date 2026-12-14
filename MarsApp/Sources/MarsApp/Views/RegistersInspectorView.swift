@@ -44,22 +44,25 @@ public struct RegistersInspectorView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Bank Segmented Picker + Filter + Instant Hex/Dec Toggle
-            VStack(spacing: 8) {
-                Picker("Register Bank", selection: $workspace.activeRegisterBank) {
-                    ForEach(RegisterBankTab.allCases) { bank in
-                        Text(bank.rawValue).tag(bank)
+            HStack(spacing: 0) {
+                ForEach(RegisterBankTab.allCases) { bank in
+                    MarsPaneTab(title: bank.rawValue, workspace: workspace,
+                                selected: workspace.activeRegisterBank == bank, expand: true) {
+                        workspace.activeRegisterBank = bank
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+            }
+            .marsGlassBar(theme: theme, style: glassStyle, topSpecular: false)
+            Divider()
 
+            VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     HStack(spacing: 5) {
                         Image(systemName: "magnifyingglass")
                             .font(workspace.uiFont(11))
                             .foregroundStyle(.secondary)
-                        TextField("Filter name, #, or ABI role…", text: $filterText)
+                        TextField("Filter registers", text: $filterText)
+                            .help("Filter by name, number or ABI role")
                             .textFieldStyle(.plain)
                             .font(workspace.uiFont(12))
                         if !filterText.isEmpty {
@@ -74,73 +77,58 @@ public struct RegistersInspectorView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75)
-                    )
+                    .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 6))
+
+                    if workspace.activeRegisterBank == .registers && workspace.executionState.assembled {
+                        Menu {
+                            Picker("Show registers", selection: $gprFilterMode) {
+                                ForEach(GPRFilterMode.allCases) { mode in
+                                    Text(mode == .changed ? "Changed (\(workspace.executionState.changedGpr.count))" : mode.rawValue)
+                                        .tag(mode)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        } label: {
+                            Image(systemName: gprFilterMode == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .tint(gprFilterMode == .all ? Color.secondary : theme.accentColor)
+                        .accessibilityLabel("Show registers")
+                        .accessibilityValue(gprFilterMode.rawValue)
+                        .help("Showing \(gprFilterMode.rawValue.lowercased()) registers")
+                    }
 
                     Button {
                         workspace.settings.displayValuesInHex.toggle()
                         workspace.syncBackendSettings()
                     } label: {
-                        Text(workspace.settings.displayValuesInHex ? "HEX" : "DEC")
-                            .font(workspace.monoFont(10.5, weight: .bold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4.5)
-                            .background(theme.accentColor.opacity(0.20), in: Capsule())
-                            .overlay(Capsule().strokeBorder(theme.accentColor.opacity(0.42), lineWidth: 0.75))
-                            .foregroundStyle(theme.accentColor)
+                        Text(workspace.settings.displayValuesInHex ? "Hex" : "Dec")
+                            .font(workspace.uiFont(11.5, weight: .medium))
+                            .frame(minWidth: 28, minHeight: 20)
                     }
-                    .buttonStyle(.plain)
-                    .help("Toggle Hexadecimal / Decimal display for registers & memory values")
-                    .accessibilityLabel("Number display format: \(workspace.settings.displayValuesInHex ? "Hexadecimal" : "Decimal")")
+                    .buttonStyle(.borderless)
+                    .tint(.secondary)
+                    .help("Switch register and memory values between hexadecimal and decimal")
+                    .accessibilityLabel("Number format, \(workspace.settings.displayValuesInHex ? "hexadecimal" : "decimal")")
                 }
 
-                if workspace.activeRegisterBank == .registers && workspace.executionState.assembled {
-                    let changedCount = workspace.executionState.changedGpr.count
-                    HStack(spacing: 4) {
-                        ForEach(GPRFilterMode.allCases) { mode in
-                            let isSelected = (gprFilterMode == mode)
-                            Button {
-                                gprFilterMode = mode
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(mode.rawValue)
-                                    if mode == .changed && changedCount > 0 {
-                                        Text("\(changedCount)")
-                                            .font(workspace.monoFont(9, weight: .bold))
-                                            .foregroundStyle(isSelected ? theme.regChangeColor : .secondary)
-                                            .padding(.horizontal, 4)
-                                            .padding(.vertical, 0.5)
-                                            .background(theme.regChangeColor.opacity(0.20), in: Capsule())
-                                    }
-                                }
-                                .font(workspace.uiFont(10.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? (mode == .changed ? theme.regChangeColor : theme.accentColor) : .secondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 3)
-                                .background(
-                                    Capsule()
-                                        .fill(
-                                            isSelected
-                                                ? (mode == .changed ? theme.regChangeColor : theme.accentColor).opacity(0.18)
-                                                : Color.primary.opacity(0.045)
-                                        )
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(
-                                            isSelected
-                                                ? (mode == .changed ? theme.regChangeColor : theme.accentColor).opacity(0.42)
-                                                : Color.white.opacity(0.06),
-                                            lineWidth: 0.7
-                                        )
-                                )
-                            }
-                            .buttonStyle(.plain)
+                if workspace.activeRegisterBank == .registers && workspace.executionState.assembled && gprFilterMode != .all {
+                    Button {
+                        gprFilterMode = .all
+                    } label: {
+                        HStack {
+                            Text("\(gprFilterMode.rawValue) registers")
+                            Spacer()
+                            Image(systemName: "xmark")
                         }
+                        .font(workspace.uiFont(11, weight: .medium))
+                        .foregroundStyle(theme.accentColor)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .help("Show all registers")
                 }
 
                 if workspace.activeRegisterBank == .cp1 {
@@ -155,7 +143,7 @@ public struct RegistersInspectorView: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 8)
             .background(reduceTransparency ? theme.surfaceColor : theme.surfaceColor.opacity(glassStyle.inspectorTintOpacity * 1.4))
 
             Divider()
@@ -212,15 +200,16 @@ public struct RegistersInspectorView: View {
         let showGroupDividers = gprFilterMode == .all && filterText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text("Name").frame(width: 48 * s, alignment: .leading)
-                Text("ABI").frame(minWidth: 52 * s, alignment: .leading)
+                Text("Name").frame(width: 44 * s, alignment: .leading)
+                Text("#").frame(width: 20 * s, alignment: .trailing)
+                Text("ABI").padding(.leading, 5)
                 Spacer(minLength: 4)
                 Text("Value")
             }
             .font(workspace.uiFont(10.5, weight: .semibold))
             .foregroundStyle(mutedLabelColor)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 5)
             .background(reduceTransparency ? theme.surfaceColor : Color.white.opacity(0.03))
 
             Divider()
@@ -248,7 +237,7 @@ public struct RegistersInspectorView: View {
                                     .fill(Color.white.opacity(0.07))
                                     .frame(height: 0.75)
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 3)
+                                    .padding(.vertical, 1)
                             }
                             GPRRowView(
                                 workspace: workspace,
@@ -547,11 +536,17 @@ private struct GPRRowView: View {
                 Text(reg.name)
                     .fontWeight(.semibold)
                     .foregroundStyle(reg.number == 32 ? theme.accentColor : .primary)
-                    .frame(width: 48 * s, alignment: .leading)
+                    .frame(width: 44 * s, alignment: .leading)
+
+                Text(reg.number < 32 ? "\(reg.number)" : "")
+                    .font(workspace.monoFont(10.5))
+                    .foregroundStyle(mutedColor)
+                    .frame(width: 20 * s, alignment: .trailing)
 
                 if let role {
-                    Text(reg.number < 32 ? "#\(reg.number) \(role.short)" : role.short)
-                        .font(workspace.uiFont(9.5))
+                    Text(role.short)
+                        .font(workspace.uiFont(10.5))
+                        .padding(.leading, 5)
                         .foregroundStyle(mutedColor)
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -565,9 +560,9 @@ private struct GPRRowView: View {
                     .fixedSize(horizontal: true, vertical: false)
                     .layoutPriority(2)
             }
-            .font(workspace.monoFont(11.5))
+            .font(workspace.monoFont(12))
             .padding(.horizontal, 10)
-            .padding(.vertical, 4 * s)
+            .padding(.vertical, 3 * s)
             .background(
                 Group {
                     if isChanged {

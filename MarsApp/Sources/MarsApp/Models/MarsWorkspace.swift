@@ -100,7 +100,11 @@ public final class MarsWorkspace {
     public var showGoToLineSheet: Bool = false
     public var showTemplateSheet: Bool = false
     public var showOnboardingTour: Bool = false
-    public var onboardingStep: Int = 0
+    public var onboardingStep: Int = 0 {
+        didSet { tourInstruction = 0 }
+    }
+    var tourInstruction = 0
+
     public var beginnerTipsEnabled: Bool = true
     public var activeBeginnerTip: MarsBeginnerTip? = nil
     public var activeBeginnerTipShowIndex: Int = 1
@@ -119,6 +123,7 @@ public final class MarsWorkspace {
     public var documents: [MarsDocument] = []
     public var activeDocumentId: UUID? = nil
     public var workspaceFolderURL: URL? = nil
+    private(set) var folderRevealRequest = 0
     public var workspaceFiles: [URL] = []
     public var recentFileURLs: [URL] = []
     public var autoSaveStatusText: String = ""
@@ -520,6 +525,52 @@ public final class MarsWorkspace {
         } else {
             activeBeginnerTip = nil
         }
+    }
+
+    // The toolbar, Run menu and function keys share one destination. Practicing in
+    // the tour must never save a document or change the user's simulator state.
+    enum ProgramAction { case assemble, run, step, backstep, reset }
+
+    func canPerform(_ action: ProgramAction) -> Bool {
+        if showOnboardingTour {
+            switch action {
+            case .assemble: return true
+            case .run: return onboardingStep == 1
+            case .step: return onboardingStep == 1 && tourInstruction < MipsTemplate.tourInstructionCount
+            case .backstep: return onboardingStep == 1 && tourInstruction > 0
+            case .reset: return onboardingStep != 0
+            }
+        }
+        switch action {
+        case .assemble: return backendReady && activeDocument != nil && !executionState.running && !isSimulatorCommandInFlight
+        case .run, .step: return canRunOrStep
+        case .backstep: return executionState.canBackstep && canPerform(.reset)
+        case .reset: return executionState.assembled && !executionState.running && !isSimulatorCommandInFlight
+        }
+    }
+
+    @discardableResult
+    func perform(_ action: ProgramAction) -> Bool {
+        guard canPerform(action) else { return false }
+        if showOnboardingTour {
+            switch action {
+            case .assemble, .reset: onboardingStep = 1
+            case .run: onboardingStep = 2
+            case .step: tourInstruction += 1
+            case .backstep: tourInstruction -= 1
+            }
+        } else {
+            Task {
+                switch action {
+                case .assemble: await assembleActiveDocument()
+                case .run: await runProgram()
+                case .step: await stepForward()
+                case .backstep: await stepBackward()
+                case .reset: await resetSimulator()
+                }
+            }
+        }
+        return true
     }
 
     public func completeOnboarding() {
@@ -975,7 +1026,7 @@ public final class MarsWorkspace {
             applyExecutionState(MarsEngineClient.parseState(stDict.dict))
             await refreshDataSegment()
             runLiveAnalysisNow()
-            appendMarsMessage("MARS \(backendVersion) engine ready — native macOS Liquid Glass edition.\n", kind: .systemBanner)
+            appendMarsMessage("MARS \(backendVersion) engine ready.\n", kind: .systemBanner)
 
             if pendingAssembleOnReady {
                 pendingAssembleOnReady = false
@@ -1312,7 +1363,8 @@ public final class MarsWorkspace {
         }
     }
 
-    public func setWorkspaceFolder(_ url: URL) {
+    public func setWorkspaceFolder(_ url: URL, reveal: Bool = true) {
+        if reveal { folderRevealRequest += 1 }
         workspaceFolderURL = Self.canonicalURL(url)
         refreshWorkspaceFolder()
         saveSessionState()
@@ -1415,7 +1467,7 @@ public final class MarsWorkspace {
             activeDocumentId = doc.id
             recordRecentFile(canon)
             if workspaceFolderURL == nil {
-                setWorkspaceFolder(canon.deletingLastPathComponent())
+                setWorkspaceFolder(canon.deletingLastPathComponent(), reveal: false)
             } else {
                 saveSessionState()
             }
@@ -1504,7 +1556,7 @@ public final class MarsWorkspace {
                 target.lastKnownDiskContent = target.content
                 recordRecentFile(url)
                 if workspaceFolderURL == nil {
-                    setWorkspaceFolder(url.deletingLastPathComponent())
+                    setWorkspaceFolder(url.deletingLastPathComponent(), reveal: false)
                 } else {
                     refreshWorkspaceFolder()
                     saveSessionState()
@@ -1723,7 +1775,11 @@ public final class MarsWorkspace {
             ])
             let msg = (res["messages"] as? String) ?? ""
             let success = (res["success"] as? Bool) ?? false
-            appendMarsMessage(msg + "\n", kind: success ? .info : .stderr)
+            // Show the tab name for unsaved programs, keeping real file paths and error locations intact.
+            let displayMessage = scratchPathToDocumentId[assemblePath] == doc.id
+                ? msg.replacingOccurrences(of: assemblePath, with: doc.displayName)
+                : msg
+            appendMarsMessage(displayMessage + "\n", kind: success ? .info : .stderr)
 
             let errs = ((res["errors"] as? [[String: Any]]) ?? []).map { d in
                 AssemblerErrorItem(
