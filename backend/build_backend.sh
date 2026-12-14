@@ -12,7 +12,8 @@ mkdir -p "$CLASSES_DIR" "$(dirname "$OUT_JAR")"
 
 if [ ! -d "$MARS_DIR/mars" ]; then
     echo "Cloning official upstream MARS 4.5 repository (dpetersanderson/MARS)..."
-    git clone --depth 1 https://github.com/dpetersanderson/MARS.git "$MARS_DIR"
+    git clone https://github.com/dpetersanderson/MARS.git "$MARS_DIR"
+    git -C "$MARS_DIR" checkout --detach ac3d34ea65c3b8349c4f6c00306bade9e3fec5c9
 fi
 
 if [ ! -f "$ECJ_JAR" ]; then
@@ -94,6 +95,7 @@ JAVA_FILES=$(find "$BACKEND_DIR/src" -name "*.java" | sort)
     $JAVA_FILES
 
 echo "Packaging $OUT_JAR..."
+python3 "$BACKEND_DIR/notices.py" "$BACKEND_DIR/build"
 python3 - "$MARS_DIR" "$CLASSES_DIR" "$OUT_JAR" <<'PY'
 import os, sys, zipfile
 
@@ -115,6 +117,9 @@ with zipfile.ZipFile(out_jar, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     manifest = "Manifest-Version: 1.0\nMain-Class: mars.bridge.MarsBridge\n"
     zf.writestr("META-INF/MANIFEST.MF", manifest)
     added.add("META-INF/MANIFEST.MF")
+
+    zf.write(os.path.join(os.path.dirname(mars_dir), "LICENSE"), "META-INF/LICENSE")
+    zf.write(os.path.join(os.path.dirname(classes_dir), "MARS-credits.txt"), "META-INF/MARS-credits.txt")
 
     # 1. Add our compiled bridge & I/O hooks FIRST so they override SystemIO & Dialog syscalls
     for root, _, files in os.walk(classes_dir):

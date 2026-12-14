@@ -1,6 +1,6 @@
 # Architecture & Performance
 
-This document outlines the repository structure, how the native macOS UI communicates with the official MARS 4.5 engine, and the Apple Silicon performance optimizations built into the app.
+This document outlines the repository structure, how the native macOS UI communicates with the adapted MARS 4.5 engine, and the Apple Silicon performance optimizations built into the app.
 
 ---
 
@@ -11,7 +11,7 @@ This document outlines the repository structure, how the native macOS UI communi
 | [`MarsApp/`](../MarsApp/) | Native Apple Silicon (`arm64`) SwiftUI + AppKit macOS 26+ application: Liquid Glass navigation/controls, custom 120Hz ProMotion MIPS editor, Smart IDE static analyzer, Execute debugger, Registers Inspector, Interactive First-Launch Tour, Settings, Help Reference, and native Hardware Tools. |
 | [`backend/`](../backend/) | Thin Java 8 JSON-RPC bridge (`MarsBridge`) and MARS I/O + Dialog syscall hooks (`BridgeIO`, `SystemIO`, `Syscall*Dialog*`) that wrap upstream `dpetersanderson/MARS` into `mars-backend.jar`. |
 | [`scripts/`](../scripts/) | Build and verification scripts include the `.app` bundle builder (`build_app.sh`), drag-to-Applications DMG creator (`create_dmg.sh`), one-command installer (`install.sh`), and end-to-end backend test suite (`verify_backend.py`). |
-| [`docs/`](./) | User and technical documentation, including [`apple-macos-design-guidelines/`](./apple-macos-design-guidelines/README.md) (official Apple macOS HIG and Adopting Liquid Glass reference docs). |
+| [`docs/`](./) | Installation guides, feature documentation and screenshots. |
 | [`assets/icon/`](../assets/icon/) | Apex preview (`AppIcon-1024.png`). The macOS build uses `MarsApp/Resources/AppIcon.icns` and `AppIcon.icon`. Windows embeds `windows/mars.ico`. |
 | `MARS/` *(auto-cloned)* | Upstream [`dpetersanderson/MARS`](https://github.com/dpetersanderson/MARS) checkout, automatically cloned on first build and gitignored from this repository. |
 
@@ -32,7 +32,7 @@ This document outlines the repository structure, how the native macOS UI communi
 │  mars-backend.jar (Java 8 Bridge + Official MARS 4.5)    │
 │  • MarsBridge & JsonCodec (RPC dispatcher + event stream)│
 │  • Custom SystemIO & Dialog hooks (native UI callbacks)  │
-│  • Unmodified MARS 4.5 assembler, simulator & MarsTools  │
+│  • MARS 4.5 assembler, modified simulator & MarsTools    │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -44,13 +44,13 @@ This document outlines the repository structure, how the native macOS UI communi
   - Trailing `.inspector` panel for the Registers Inspector
   - Native scroll-edge effects, sheets, and popovers
   - Apex app icon packaged as both `AppIcon.icon` and Retina `AppIcon.icns`
-- See [`docs/apple-macos-design-guidelines/README.md`](./apple-macos-design-guidelines/README.md) for the exact Apple HIG principles applied across the UI.
+- See Apple’s [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines/) and [Adopting Liquid Glass](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass).
 
 ### MARS 4.5 Java Bridge (`backend/`)
 
 - Compiles `MarsBridge`, `BridgeIO`, `JsonCodec`, and custom overrides of `SystemIO` and `Syscall*Dialog*` against upstream `dpetersanderson/MARS` using Eclipse ECJ targeting Java 8 bytecode (`-source 1.8 -target 1.8`).
 - Packages the compiled bridge classes ahead of the original MARS classes and resources (`PseudoOps.txt`, `Config.properties`, `Syscall.properties`, `help/`, `images/`, etc.) inside a single `mars-backend.jar`.
-- Preserves 100% compatibility with MARS 4.5's assembler, pseudo-instructions, macros, syscalls, memory maps, dump formats, and classic Java `MarsTool` extensions.
+- Uses the MARS 4.5 assembler, pseudo-instructions, macros and memory maps. The simulator and I/O overrides connect execution and system calls to the native interfaces.
 
 ---
 

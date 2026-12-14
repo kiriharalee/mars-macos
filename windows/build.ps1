@@ -9,12 +9,6 @@ function Fetch-Verified($url, $file, $hash) {
 New-Item -Force -ItemType Directory .build-tools | Out-Null
 Fetch-Verified https://www.scintilla.org/scintilla554.zip .build-tools/scintilla.zip cce59d2b0406f09679472890dc7aa86682feb2ecb2843933a6525b3c834726b9
 Fetch-Verified https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/3.26.0/ecj-3.26.0.jar .build-tools/ecj.jar ac0ba5876eaf7ebb47749a0d1be179c51f194b9dd0b875d1c09e1b530f5a2db5
-if (!(Test-Path MARS)) {
-    git clone https://github.com/dpetersanderson/MARS.git MARS
-    Check-Exit
-    git -C MARS checkout ac3d34ea65c3b8349c4f6c00306bade9e3fec5c9
-    Check-Exit
-}
 & "$env:ProgramFiles/Git/bin/bash.exe" backend/build_backend.sh
 Check-Exit
 
@@ -43,18 +37,12 @@ if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory "$out/licenses" -Force | Out-Null
 Copy-Item windows/target/release/MARS.exe, MarsApp/Resources/mars-backend.jar, LICENSE, windows/ReadMe.txt $out
 Copy-Item -Recurse windows/examples, MARS/help $out
-Copy-Item windows/NativeShell-LICENSE.txt, MARS/MARSlicense.txt "$out/licenses/"
+Copy-Item windows/NativeShell-LICENSE.txt, MARS/MARSlicense.txt, backend/build/MARS-credits.txt, THIRD_PARTY.md "$out/licenses/"
+$rustDocs = "$(rustc --print sysroot)/share/doc/rust"
+Copy-Item "$rustDocs/COPYRIGHT-library.html", "$rustDocs/licenses/Apache-2.0.txt" "$out/licenses/"
 python windows/notices.py "$out/licenses"
 Check-Exit
 Copy-Item .build-tools/scintilla/License.txt "$out/licenses/Scintilla.txt"
-$deps = (cargo metadata --manifest-path windows/Cargo.toml --filter-platform x86_64-pc-windows-msvc --locked --format-version 1 | ConvertFrom-Json).packages
-Check-Exit
-foreach ($dep in $deps) {
-    if ($dep.name -eq 'mars-windows') { continue }
-    $dir = Split-Path $dep.manifest_path
-    $licenses = Get-ChildItem $dir -Filter 'LICENSE*' -File
-    foreach ($file in $licenses) { Copy-Item $file.FullName "$out/licenses/$($dep.name)-$($file.Name).txt" }
-}
 & "$env:JAVA_HOME/bin/jlink.exe" --add-modules java.desktop,java.logging,java.prefs --strip-debug --no-header-files --no-man-pages --compress=zip-6 --output "$out/runtime"
 Check-Exit
 $env:PYTHONUTF8 = '1'

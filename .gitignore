@@ -39,3 +39,17 @@ assets/icon/AppIcon.iconset/
 
 /windows/target/
 /windows/mars.res
+
+# Local design experiments and reference downloads
+/assets/icon/candidates/
+/assets/icon/dark-mode/
+/assets/icon/dark-svg/
+/docs/apple-macos-design-guidelines/
+
+# Local editor state and generated files
+xcuserdata/
+*.xcuserstate
+__pycache__/
+*.pyc
+*.log
+/MarsApp/Resources/runtime.staging.*/

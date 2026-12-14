@@ -697,18 +697,25 @@ public struct AboutMarsSheet: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
-            Text("Native macOS Liquid Glass visual rewrite powered by the official MARS 4.5 Java assembler & simulator backend by Pete Sanderson and Kenneth Vollmar (MIT License).")
+            Text("Based on MARS 4.5 by Pete Sanderson and Kenneth Vollmar.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)
 
+            Text("I made this unofficial side project for fun. It comes as is, without warranty. Use it at your own risk. To the extent permitted by law, I’m not responsible for incorrect results, lost work, or other damage caused by using it.")
+                .font(.callout)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
             Divider()
 
             HStack {
-                Text("© 2003–2014 Pete Sanderson & Kenneth Vollmar")
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                if let licenses = Bundle.main.url(forResource: "licenses", withExtension: nil) {
+                    Button("Show Licenses") {
+                        NSWorkspace.shared.open(licenses)
+                    }
+                }
                 Spacer()
                 Button {
                     dismiss()

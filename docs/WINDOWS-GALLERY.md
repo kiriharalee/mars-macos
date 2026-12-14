@@ -1,6 +1,6 @@
 # MARS on Windows
 
-[Install MARS for Windows](WINDOWS.md) · [Download the x64 ZIP](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.4/MARS-Windows-x64.zip)
+[Install MARS for Windows](WINDOWS.md) · [Download the x64 ZIP](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-Windows-x64.zip)
 
 These screenshots show [MARS v4.5.4 running on Windows Server 2022](https://github.com/kiriharalee/mars-macos/actions/runs/48889874317). Choose an image to see it at full size. The window frame and fonts may look different on your PC.
 

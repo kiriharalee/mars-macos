@@ -30,8 +30,12 @@ cp -R "$ROOT_DIR/MarsApp/Resources/runtime" "$CONTENTS/Resources/runtime"
 cp "$ROOT_DIR/MarsApp/Resources/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 cp -R "$ROOT_DIR/MarsApp/Resources/AppIcon.icon" "$CONTENTS/Resources/AppIcon.icon"
 
-MARS_SHORT_VERSION="${MARS_SHORT_VERSION:-4.5}"
-MARS_BUNDLE_VERSION="${MARS_BUNDLE_VERSION:-4.5.1}"
+mkdir -p "$CONTENTS/Resources/licenses"
+cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/THIRD_PARTY.md" "$ROOT_DIR/MARS/MARSlicense.txt" \
+    "$ROOT_DIR/backend/build/MARS-credits.txt" "$CONTENTS/Resources/licenses/"
+
+MARS_SHORT_VERSION="${MARS_SHORT_VERSION:-4.5.5}"
+MARS_BUNDLE_VERSION="${MARS_BUNDLE_VERSION:-4.5.5}"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -71,7 +75,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHumanReadableCopyright</key>
-    <string>MARS 4.5 Engine © 2003–2014 Pete Sanderson and Kenneth Vollmar (MIT License)</string>
+    <string>© 2026 kiriharalee. MARS 4.5 © 2003–2013 Pete Sanderson and Kenneth Vollmar.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

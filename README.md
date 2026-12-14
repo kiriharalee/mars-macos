@@ -9,6 +9,10 @@
   MARS 4.5 and Java are built in.
 </p>
 
+> **Disclaimer**
+>
+> I built this unofficial version of MARS for fun as a side project. It comes as is, without warranty. Use it at your own risk, back up your work, and double-check important results. To the extent permitted by law, I’m not responsible for incorrect results, lost work, or other damage caused by using it.
+
 ## Download and install
 
 **[Download for macOS](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-macOS.dmg)** · Apple Silicon, macOS 26 or later<br>
@@ -50,4 +54,6 @@ The output appears just below your code. For the colors shown here, choose **Tok
 
 [Mac shortcuts and features](docs/FEATURES.md) · [Windows shortcuts and features](docs/WINDOWS.md) · [Windows gallery](docs/WINDOWS-GALLERY.md) · [Architecture](docs/ARCHITECTURE.md)
 
-Released under the [MIT License](LICENSE). Built on [MARS 4.5](https://github.com/dpetersanderson/MARS) by Pete Sanderson and Kenneth Vollmar.
+## License and credits
+
+The original code in this project is available under the [MIT License](LICENSE). The simulator is based on [MARS 4.5](https://github.com/dpetersanderson/MARS) by Pete Sanderson and Kenneth Vollmar. See the [third-party notices](THIRD_PARTY.md) for the engine, Java runtime, and Windows dependencies.

@@ -1,6 +1,6 @@
 # Features & Keyboard Shortcuts
 
-MARS for macOS combines 100% compatibility with the official **MARS 4.5** MIPS engine and a native **macOS Liquid Glass** workspace.
+MARS for macOS pairs a modified **MARS 4.5** MIPS engine with a native **macOS Liquid Glass** workspace.
 
 ---
 

@@ -1,6 +1,6 @@
 # MARS for Windows
 
-[Download MARS for Windows x64](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.4/MARS-Windows-x64.zip) · [Windows screenshots](WINDOWS-GALLERY.md) · [Release checksums](https://github.com/kiriharalee/mars-macos/releases/download/v4.5.4/SHA256SUMS.txt)
+[Download MARS for Windows x64](https://github.com/kiriharalee/mars-macos/releases/latest/download/MARS-Windows-x64.zip) · [Windows screenshots](WINDOWS-GALLERY.md) · [Release checksums](https://github.com/kiriharalee/mars-macos/releases/latest/download/SHA256SUMS.txt)
 
 ## Install and run
 
@@ -15,6 +15,10 @@ Get-FileHash .\MARS-Windows-x64.zip -Algorithm SHA256
 ```
 
 To update, close MARS, extract the newer release into a new folder and start it. Save your own source files outside the app directory so you can delete old versions safely.
+
+## What changed in v4.5.5
+
+**Help → About MARS** now includes a side-project disclaimer. The ZIP includes expanded [third-party notices](../THIRD_PARTY.md) and an index of Rust dependencies under `licenses`.
 
 ## What changed in v4.5.4
 
@@ -79,6 +83,7 @@ Windows uses its own window chrome, shortcuts, dialogs, cursor effects and layou
 Use an x64 Visual Studio 2022 Developer PowerShell with the Desktop development with C++ workload, current stable Rust MSVC, Python 3, Git for Windows, and a Temurin 21 JDK in `JAVA_HOME`. From the repository root, run the following in PowerShell 7.
 
 ```powershell
+rustup component add rust-docs
 ./windows/build.ps1
 ```
 

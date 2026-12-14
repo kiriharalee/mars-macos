@@ -691,7 +691,19 @@ impl Workspace {
                 self.log("\nQuick tour   ·   Double a number\n1. Press F3 to assemble. Press F5 to run.\n2. Type 21 and press Enter. Look for 42 in Run I/O.\n3. Press F12 to reset. Try F7 and F8 to watch the registers change.\n");
             }
             54 => {
-                alert(self.host,concat!("MARS for Windows  ",env!("CARGO_PKG_VERSION"),"\nMIPS Assembler and Runtime Simulator\n\nRust · Native Shell · Scintilla\nMARS 4.5 by Pete Sanderson and Kenneth Vollmar"),MB_ICONINFORMATION);
+                alert(
+                    self.host,
+                    concat!(
+                        "MARS for Windows  ", env!("CARGO_PKG_VERSION"),
+                        "\nMIPS Assembler and Runtime Simulator\n\n",
+                        "Based on MARS 4.5 by Pete Sanderson and Kenneth Vollmar.\n",
+                        "Built with Rust, Native Shell and Scintilla. See LICENSE and the licenses folder.\n\n",
+                        "I made this unofficial side project for fun. It comes as is, without warranty. ",
+                        "Use it at your own risk. To the extent permitted by law, I am not responsible ",
+                        "for incorrect results, lost work or other damage caused by using it."
+                    ),
+                    MB_ICONINFORMATION,
+                );
             }
             55 | 56 => {
                 self.s.io = id == 56;
