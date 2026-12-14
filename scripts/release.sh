@@ -1,37 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build, verify, and publish a GitHub Release for MARS for macOS.
+# Build, verify, and publish a GitHub release for macOS and Windows.
 # Usage:
 #   ./scripts/release.sh <tag> [--skip-build] [--draft] [--dry-run]
 # Example:
-#   ./scripts/release.sh v4.5.1
+#   ./scripts/release.sh v4.5.5
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/MARS.app"
 DMG_PATH="$DIST_DIR/MARS-macOS.dmg"
-SUMS_PATH="$DIST_DIR/SHA256SUMS.txt"
 
 usage() {
     echo "Usage: $0 <version-tag> [--skip-build] [--draft] [--dry-run]" >&2
-    echo "Example: $0 v4.5.1" >&2
+    echo "Example: $0 v4.5.5" >&2
     exit 1
 }
 
 [ $# -ge 1 ] || usage
 
 TAG="$1"
+[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+STAGE="$DIST_DIR/$TAG"
 shift
 
 SKIP_BUILD=0
-DRAFT_FLAG=""
+RELEASE_FLAG="--latest"
 DRY_RUN=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --skip-build) SKIP_BUILD=1 ;;
-        --draft)      DRAFT_FLAG="--draft" ;;
+        --draft)      RELEASE_FLAG="--draft" ;;
         --dry-run)    DRY_RUN=1 ;;
         -h|--help)    usage ;;
         *)            echo "Unknown option: $1" >&2; usage ;;
@@ -40,11 +41,10 @@ while [ $# -gt 0 ]; do
 done
 
 BUNDLE_VERSION="${TAG#v}"
-SHORT_VERSION="$(echo "$BUNDLE_VERSION" | awk -F. '{ print $1 "." $2 }')"
 
 if [ "$SKIP_BUILD" -eq 0 ]; then
     echo "=== Building MARS.app (${BUNDLE_VERSION}) ==="
-    MARS_BUNDLE_VERSION="$BUNDLE_VERSION" MARS_SHORT_VERSION="$SHORT_VERSION" "$ROOT_DIR/scripts/build_app.sh"
+    MARS_BUNDLE_VERSION="$BUNDLE_VERSION" MARS_SHORT_VERSION="$BUNDLE_VERSION" "$ROOT_DIR/scripts/build_app.sh"
 fi
 
 echo "=== Verifying MARS.app code signature ==="
@@ -60,74 +60,51 @@ if [ "$SKIP_BUILD" -eq 0 ] || [ ! -f "$DMG_PATH" ]; then
     "$ROOT_DIR/scripts/create_dmg.sh"
 fi
 
-echo "=== Generating SHA256SUMS.txt ==="
-(cd "$DIST_DIR" && shasum -a 256 "MARS-macOS.dmg" > "SHA256SUMS.txt")
-cat "$SUMS_PATH"
+mkdir -p "$STAGE"
+cp "$DMG_PATH" "$STAGE/"
+cd "$STAGE"
+assets=(MARS-macOS.dmg)
 
-DMG_SIZE="$(ls -lh "$DMG_PATH" | awk '{ print $5 }')"
-DMG_SHA="$(awk '{ print $1 }' "$SUMS_PATH")"
-REPO_SLUG="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || echo "kiriharalee/mars-macos")"
+# Keep a Mac-only dry run available while the Windows job is running.
+if [ "$DRY_RUN" -eq 0 ] || [ -f MARS-Windows-x64.zip ]; then
+    version="$(plutil -extract CFBundleVersion raw "$APP_BUNDLE/Contents/Info.plist")"
+    [ "$version" = "$BUNDLE_VERSION" ] || { echo "Wrong macOS version: $version" >&2; exit 1; }
+    unzip -p MARS-Windows-x64.zip MARS/ReadMe.txt | grep -F "MARS for Windows $version "
+    unzip -p MARS-Windows-x64.zip MARS/LICENSE | tr -d '\r' | cmp - "$ROOT_DIR/LICENSE"
+    cmp "$APP_BUNDLE/Contents/Resources/licenses/LICENSE" "$ROOT_DIR/LICENSE"
 
-NOTES_FILE="$(mktemp /tmp/mars-release-notes.XXXXXX.md)"
-trap 'rm -f "$NOTES_FILE"' EXIT
+    # Both platforms use the same Temurin build. Ship its corresponding source.
+    java_version="$("$APP_BUNDLE/Contents/Resources/runtime/bin/java" -version 2>&1 |
+        sed -n 's/.*Temurin-\([0-9.]*\)+\([0-9]*\).*/\1_\2/p' | head -1)"
+    [ -n "$java_version" ] || { echo "Could not identify Temurin build" >&2; exit 1; }
+    unzip -p MARS-Windows-x64.zip MARS/runtime/release | grep -F "JAVA_VERSION=\"${java_version%_*}\""
+    source_archive="OpenJDK21U-jdk-sources_${java_version}.tar.gz"
+    [ -s "$source_archive" ] || { echo "Missing $STAGE/$source_archive" >&2; exit 1; }
+    assets+=(MARS-Windows-x64.zip "$source_archive")
+fi
 
-cat > "$NOTES_FILE" <<EOF
-## MARS for macOS ${TAG}
-
-Native Apple Silicon macOS redesign of **MARS 4.5** (MIPS Assembler & Runtime Simulator), built with SwiftUI & Liquid Glass on top of the official MARS 4.5 engine — with a **bundled OpenJDK 21 runtime** so no separate Java installation is required.
-
-### Fastest Install (Recommended — One Command, No Gatekeeper Prompts)
-
-Open **Terminal** and run:
-
-\`\`\`bash
-curl -fsSL https://raw.githubusercontent.com/${REPO_SLUG}/main/scripts/install-release.sh | bash
-\`\`\`
-
-This downloads \`MARS-macOS.dmg\`, verifies its SHA-256 checksum, installs \`MARS.app\` to \`/Applications\`, and registers \`.asm\`, \`.s\`, and \`.mips\` file associations.
-
-### Direct DMG Download
-
-1. Download **\`MARS-macOS.dmg\`** (${DMG_SIZE}) below.
-2. Open the disk image and drag **MARS.app** into **Applications**.
-3. **First launch:** Because MARS for macOS is open-source and ad-hoc signed without an Apple Developer ID, macOS may block opening a browser-downloaded copy. If prompted, run:
-   \`\`\`bash
-   xattr -dr com.apple.quarantine /Applications/MARS.app
-   \`\`\`
-   or open **System Settings → Privacy & Security** and click **Open Anyway**.
-
-### Requirements
-
-- **Mac:** Apple Silicon (\`arm64\` — M1 or newer)
-- **macOS:** macOS 26.0 (Tahoe) or newer
-- **Java:** None required (stripped Apple Silicon OpenJDK 21 runtime is bundled inside \`MARS.app\`)
-
-### Verification
-
-\`\`\`text
-SHA-256 (MARS-macOS.dmg): ${DMG_SHA}
-\`\`\`
-EOF
-
+shasum -a 256 "${assets[@]}" > SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
 if [ "$DRY_RUN" -eq 1 ]; then
-    echo "=== Dry run complete ==="
-    echo "Artifacts ready:"
-    ls -lh "$DMG_PATH" "$SUMS_PATH"
+    echo "Dry run complete in $STAGE"
     exit 0
 fi
 
-echo "=== Publishing GitHub Release ${TAG} ==="
-if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" "$DMG_PATH" "$SUMS_PATH" --clobber
-    gh release edit "$TAG" --title "MARS for macOS ${TAG}" --notes-file "$NOTES_FILE"
-else
-    # shellcheck disable=SC2086
-    gh release create "$TAG" "$DMG_PATH" "$SUMS_PATH" \
-        --title "MARS for macOS ${TAG}" \
-        --notes-file "$NOTES_FILE" \
-        --latest \
-        $DRAFT_FLAG
-fi
+notes="$STAGE/notes.md"
+if [ ! -s "$notes" ]; then
+    cat > "$notes" <<EOF
+Open the DMG on Apple Silicon (macOS 26+) and drag MARS to Applications.
+On Windows x64, extract the entire ZIP and run MARS.exe. Both builds include Java.
+The matching OpenJDK source archive is an optional download.
 
-echo "=== Release published! ==="
-gh release view "$TAG" --json url -q .url
+I built this unofficial MARS side project for fun. It comes as is, without warranty.
+Use it at your own risk. To the extent permitted by law, I’m not responsible
+for incorrect results, lost work, or other damage caused by using it.
+
+[Licenses and credits](https://github.com/kiriharalee/mars-macos/blob/$TAG/THIRD_PARTY.md)
+EOF
+fi
+# Create a fresh release at the verified commit. Never overwrite a published tag.
+gh release create "$TAG" "${assets[@]}" SHA256SUMS.txt \
+    --target "$(git rev-parse HEAD)" --title "MARS $TAG" --notes-file "$notes" \
+    "$RELEASE_FLAG"

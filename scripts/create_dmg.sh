@@ -77,10 +77,13 @@ cp "$ROOT_DIR/MarsApp/Resources/AppIcon.icns" "$MOUNT_DIR/.VolumeIcon.icns"
 SetFile -c icnC "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
 SetFile -a C "$MOUNT_DIR" 2>/dev/null || true
 
-osascript <<APPLESCRIPT || true
+osascript <<APPLESCRIPT
+set installerRoot to POSIX file "$MOUNT_DIR" as alias
 tell application "Finder"
-    tell disk "$VOL_NAME"
+    set installerDisk to get folder installerRoot
+    tell installerDisk
         open
+        delay 1
         set current view of container window to icon view
         set toolbar visible of container window to false
         set statusbar visible of container window to false

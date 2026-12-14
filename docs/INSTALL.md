@@ -1,6 +1,6 @@
 # Install & Build Guide
 
-MARS for macOS is compiled natively for **Apple Silicon (`arm64`)** and ships as a **zero-dependency** app bundle containing both the official **MARS 4.5** engine (`mars-backend.jar`) and a stripped, self-contained **Eclipse Temurin OpenJDK 21** runtime (`jlink`) inside `MARS.app`.
+MARS for macOS is compiled natively for **Apple Silicon (`arm64`)** and ships as a **zero-dependency** app bundle containing both the adapted **MARS 4.5** engine (`mars-backend.jar`) and a stripped, self-contained **Eclipse Temurin OpenJDK 21** runtime (`jlink`) inside `MARS.app`.
 
 End users do **not** need Java installed on their Mac to run `MARS.app`.
 
@@ -100,13 +100,18 @@ dist/MARS-macOS.dmg
 
 ### Publish a New GitHub Release
 
-Maintainers with the [GitHub CLI (`gh`)](https://cli.github.com/) authenticated can build, verify, package, checksum, and publish a release in one command:
+Use a new version tag and authenticate with the [GitHub CLI](https://cli.github.com/). For example, to stage version 4.5.5, place these files in `dist/v4.5.5/` before running the release script.
+
+- `MARS-Windows-x64.zip` from the successful Windows workflow for the release code.
+- The matching `OpenJDK21U-jdk-sources_*.tar.gz` from [Temurin 21](https://github.com/adoptium/temurin21-binaries/releases). Verify its SHA-256 against the upstream release and confirm the same Java build on both platforms.
+- Optional `notes.md` with the changes, installation instructions, side-project disclaimer and link to the third-party notices.
 
 ```bash
-./scripts/release.sh v4.5.1
+./scripts/release.sh v4.5.5 --dry-run
+./scripts/release.sh v4.5.5 --skip-build --draft
 ```
 
-Pass `--dry-run` to build and verify `dist/MARS-macOS.dmg` + `dist/SHA256SUMS.txt` without publishing, or `--draft` to publish as a draft release.
+The dry run builds and verifies the Mac app and writes checksums in the version folder. It can run before the Windows ZIP is ready. Publishing requires both packages and the runtime source. Review the draft and checksums before marking the release as latest.
 
 ---
 
