@@ -30,6 +30,12 @@ The Mac app is ad-hoc signed and the Windows app is unsigned. See the [macOS gui
 
 </details>
 
+## Work with a folder
+
+Open a folder with **⇧⌘O** on Mac or **Ctrl+Shift+O** on Windows. Click a file in the sidebar to open it. Use the tabs above the editor to switch between open files. Closing a tab leaves the file in the folder.
+
+[Mac workspace](docs/macos/Project.png) · [Windows workspace](docs/windows/Explorer.png)
+
 ## Try Fibonacci
 
 1. Open **File → New from Template** and choose **Fibonacci Sequence** on Mac or **Fibonacci.asm** on Windows.
